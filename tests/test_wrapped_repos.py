@@ -6,6 +6,7 @@ progress table is what lets it be resumed rather than started again, and both ta
 year so that one year's run cannot overwrite another's.
 """
 
+import json
 import unittest
 
 from repositories import hof_wrapped_guild_status_repo, hof_wrapped_repo
@@ -92,6 +93,58 @@ class GetAllHofWrappedForGuildTests(unittest.TestCase):
         hof_wrapped_repo.get_all_hof_wrapped_for_guild(connection, 200, 2025)
 
         self.assertEqual([(200, 2025)], connection.parameters)
+
+
+class WalkComparisonTests(unittest.TestCase):
+    """What the Walk of Fame card compares a member with: the board's total and the member just ahead."""
+
+    def test_counts_every_post_in_the_years_wrapped(self):
+        connection = FakeConnection(row=(412,))
+
+        self.assertEqual(412, hof_wrapped_repo.count_wrapped_posts(connection, 200, 2026))
+        self.assertEqual([(200, 2026)], connection.parameters)
+
+    def test_the_board_leaves_out_members_who_asked_not_to_be_featured(self):
+        connection = FakeConnection(row=(0,))
+        hof_wrapped_repo.count_wrapped_posts(connection, 200, 2026)
+
+        self.assertIn("opted_out_member", connection.queries[0])
+
+    def test_names_the_member_just_ahead_with_their_rank(self):
+        connection = FakeConnection(row=(55, 9, json.dumps({"hallOfFameMessagePosts": 1})))
+
+        self.assertEqual((55, 9, 1), hof_wrapped_repo.find_member_ahead(connection, 200, 2026, 6))
+        self.assertEqual([(200, 2026, 6)], connection.parameters)
+        query = " ".join(connection.queries[0].split())
+        self.assertIn("hof_message_posts > %s", query)
+        self.assertIn("ORDER BY hof_message_posts ASC, user_id ASC LIMIT 1", query)
+
+    def test_names_the_member_just_behind_with_their_rank(self):
+        connection = FakeConnection(row=(56, 4, json.dumps({"hallOfFameMessagePosts": 3})))
+
+        self.assertEqual((56, 4, 3), hof_wrapped_repo.find_member_behind(connection, 200, 2026, 6))
+        self.assertEqual([(200, 2026, 6)], connection.parameters)
+        query = " ".join(connection.queries[0].split())
+        self.assertIn("hof_message_posts < %s AND hof_message_posts > 0", query)
+        self.assertIn("ORDER BY hof_message_posts DESC, user_id ASC LIMIT 1", query)
+
+    def test_a_rank_stored_in_another_shape_is_left_out(self):
+        for stored in (None, "1", "not json", json.dumps({"hallOfFameMessagePosts": "2"})):
+            with self.subTest(stored=stored):
+                connection = FakeConnection(row=(55, 9, stored))
+                self.assertEqual((55, 9, None), hof_wrapped_repo.find_member_ahead(connection, 200, 2026, 6))
+
+    def test_nobody_is_ahead_of_the_top_member_or_behind_the_last(self):
+        self.assertIsNone(hof_wrapped_repo.find_member_ahead(FakeConnection(row=None), 200, 2026, 40))
+        self.assertIsNone(hof_wrapped_repo.find_member_behind(FakeConnection(row=None), 200, 2026, 1))
+
+    def test_never_names_a_member_who_asked_not_to_be_featured(self):
+        for find in (hof_wrapped_repo.find_member_ahead, hof_wrapped_repo.find_member_behind):
+            with self.subTest(find=find.__name__):
+                connection = FakeConnection(row=None)
+                find(connection, 200, 2026, 6)
+
+                self.assertIn("NOT EXISTS (SELECT 1 FROM opted_out_member", connection.queries[0])
 
 
 class CheckIfGuildWrappedDataExistsTests(unittest.TestCase):

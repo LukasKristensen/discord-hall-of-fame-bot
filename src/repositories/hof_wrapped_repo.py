@@ -1,3 +1,6 @@
+import json
+
+
 def create_hof_wrapped_table(connection):
     cursor = connection.cursor()
     cursor.execute("""
@@ -115,6 +118,66 @@ def get_guild_wrapped_totals(connection, guild_id, year) -> dict:
     members, messages_sent, posts = cursor.fetchone()
     cursor.close()
     return {"members": members, "messages_sent": messages_sent, "posts": posts}
+
+
+def count_wrapped_posts(connection, guild_id, year) -> int:
+    """
+    Every post in a server's Wrapped for a year, for a member's share of the board. Members who asked not to be
+    featured are left out, as everywhere in the server's Wrapped
+    """
+    cursor = connection.cursor()
+    cursor.execute("""
+        SELECT COALESCE(SUM(hof_message_posts), 0) FROM hof_wrapped
+        WHERE guild_id = %s AND year = %s
+          AND NOT EXISTS (SELECT 1 FROM opted_out_member WHERE opted_out_member.user_id = hof_wrapped.user_id)
+    """, (guild_id, year))
+    row = cursor.fetchone()
+    cursor.close()
+    return int(row[0]) if row else 0
+
+
+def _posts_rank(user_ranks) -> int | None:
+    """A member's stored rank in posts, None when it is missing or stored in another shape"""
+    try:
+        ranks = json.loads(user_ranks or "{}")
+    except (TypeError, ValueError):
+        return None
+    rank = ranks.get("hallOfFameMessagePosts") if isinstance(ranks, dict) else None
+    return rank if isinstance(rank, int) else None
+
+
+def _neighbour(connection, guild_id, year, posts: int, ahead: bool) -> tuple[int, int, int | None] | None:
+    comparison, order = (">", "ASC") if ahead else ("<", "DESC")
+    cursor = connection.cursor()
+    cursor.execute(f"""
+        SELECT user_id, hof_message_posts, user_ranks FROM hof_wrapped
+        WHERE guild_id = %s AND year = %s AND hof_message_posts {comparison} %s AND hof_message_posts > 0
+          AND NOT EXISTS (SELECT 1 FROM opted_out_member WHERE opted_out_member.user_id = hof_wrapped.user_id)
+        ORDER BY hof_message_posts {order}, user_id ASC
+        LIMIT 1
+    """, (guild_id, year, posts))
+    row = cursor.fetchone()
+    cursor.close()
+    return (row[0], row[1], _posts_rank(row[2])) if row else None
+
+
+def find_member_ahead(connection, guild_id, year, posts: int) -> tuple[int, int, int | None] | None:
+    """
+    The member a Wrapped names as the rival: the one with the fewest posts that is still more than the member's,
+    ties going to the lowest user ID. A member who asked not to be featured is never named
+    :return: Their user ID, posts and stored rank in posts, or None for a member nobody is ahead of
+    """
+    return _neighbour(connection, guild_id, year, posts, ahead=True)
+
+
+def find_member_behind(connection, guild_id, year, posts: int) -> tuple[int, int, int | None] | None:
+    """
+    The member just behind on a Wrapped's ranks ladder: the one with the most posts that is still fewer than the
+    member's, and at least one, ties going to the lowest user ID. A member who asked not to be featured is never
+    named
+    :return: Their user ID, posts and stored rank in posts, or None for a member nobody with a post is behind
+    """
+    return _neighbour(connection, guild_id, year, posts, ahead=False)
 
 
 def get_all_hof_wrapped_for_guild(connection, guild_id, year):

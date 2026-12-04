@@ -260,6 +260,15 @@ class GuildScopedReadTests(unittest.TestCase):
 
         self.assertEqual([200], [message["guild_id"] for message in found])
 
+    def test_a_members_posts_say_when_they_reached_the_board(self):
+        """The Walk of Fame card shows how long a member's posts took to be featured"""
+        featured = datetime.datetime(2026, 3, 1, 12, 47)
+        connection = FakeConnection(rows=[(4242, 100, 12, featured)])
+
+        self.assertEqual([{"message_id": 4242, "channel_id": 100, "reaction_count": 12, "featured_at": featured}],
+                         hall_of_fame_message_repo.get_member_posts(connection, 200, 77))
+        self.assertEqual([(200, 77)], connection.parameters)
+
     def test_reads_a_wrapped_years_posts_from_its_first_day_on(self):
         """Wrapped fetched every post the server ever had from Discord, only to drop the earlier years'."""
         connection = FakeConnection(rows=[MESSAGE_ROW], description=MESSAGE_COLUMNS)
