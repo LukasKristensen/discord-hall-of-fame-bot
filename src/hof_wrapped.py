@@ -92,7 +92,7 @@ async def process_message_reactions(message: discord.Message, connection):
 
             user_reactor = users[user_id]
 
-            # Feature: Reaction count
+            # Feature: Reaction count. One for each emoji a member put on the post, and nothing more per post
             user_reactor.reactionCount += 1
 
             # Feature: Most used emojis
@@ -103,7 +103,6 @@ async def process_message_reactions(message: discord.Message, connection):
 
     for user_id in users_reacted:
         user_reactor = users[user_id]
-        user_reactor.reactionCount += 1
         # A member reacting to their own post is not their own fan, or Wrapped names them their biggest fan
         if user_reactor.id == user_author.id:
             continue
@@ -139,7 +138,9 @@ def print_progress(step: str, done: int, total: int, every: int, started: dateti
 
 
 async def process_hof_messages_from_db(guild: discord.Guild, connection):
-    messages = hall_of_fame_message_repo.get_all_hall_of_fame_messages_for_guild(connection, guild.id)
+    # Only posts featured this year or later, so the earlier years' posts are not fetched from Discord one by one
+    messages = hall_of_fame_message_repo.get_hall_of_fame_messages_for_guild_since_year(
+        connection, guild.id, version.WRAPPED_YEAR)
     print(f"Reading {len(messages)} posts from Discord", flush=True)
     started = datetime.datetime.now()
 
@@ -400,7 +401,11 @@ def save_user_wrapped_to_db(guild_id, user, year):
     connection.close()
 
 
-async def main(guild_id: int, bot: commands.Bot, get_reaction_threshold: int, connection):
+async def main(guild_id: int, bot: commands.Bot, get_reaction_threshold: int, connection) -> int:
+    """
+    Make and save the server's Wrapped for WRAPPED_YEAR
+    :return: How many of the year's posts it counted, 0 when nothing was saved
+    """
     global rankings
     global reactionThreshold
     global total_hall_of_fame_posts
@@ -424,7 +429,7 @@ async def main(guild_id: int, bot: commands.Bot, get_reaction_threshold: int, co
     # about the members, so nothing is saved rather than treating every one of them as having left
     if not server_config_repo.check_if_guild_exists(connection, guild_id):
         print(f"The server left while its Wrapped was prepared, so none was saved")
-        return
+        return 0
     # A member who deleted their data while the posts were read is left out. A member who asked not to be
     # featured keeps their earlier posts, but Wrapped records whose posts they reacted to, which is new data
     # about them, so they are left out too. Checked after the posts were read, so asking while Wrapped runs
@@ -449,6 +454,7 @@ async def main(guild_id: int, bot: commands.Bot, get_reaction_threshold: int, co
     for user in users.values():
         save_user_wrapped_to_db(guild.id, user, version.WRAPPED_YEAR)
     forget_members_who_deleted_meanwhile(connection, guild_id)
+    return total_hall_of_fame_posts
 
 
 # Discord's message search, which counts a member's messages. It also sends the one result asked for, which is
@@ -698,11 +704,12 @@ if __name__ == "__main__":
             guild_id = guild.id
             reaction_threshold = server_config_repo.get_parameter_value(connection, guild_id, "reaction_threshold")
 
-            await main(guild_id, bot, reaction_threshold, connection)
+            posts_this_year = await main(guild_id, bot, reaction_threshold, connection)
             completion_time = datetime.datetime.now() - start_time
             print(f"Completed Hall Of Fame Wrapped for guild {guild.name} (ID: {guild.id}) in {completion_time.total_seconds()} seconds.")
 
-            if hall_of_fame_message_repo.count_messages_for_guild(connection, guild.id) > 0:
+            # A server whose posts are all from earlier years has no Wrapped this year, so nothing is posted
+            if posts_this_year > 0:
                 await post_server_wrapped_embed(guild, connection)
 
             hof_wrapped_guild_status_repo.mark_hof_wrapped_as_processed(connection, guild.id, version.WRAPPED_YEAR, completion_time.total_seconds())

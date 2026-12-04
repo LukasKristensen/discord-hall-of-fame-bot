@@ -465,3 +465,50 @@ class OwnReactionTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual({friend: 1}, hof_wrapped.users[author].usersFans)
             self.assertEqual({}, hof_wrapped.users[author].fanOfUsers)
             self.assertEqual({author: 1}, hof_wrapped.users[friend].fanOfUsers)
+
+
+class ReactionsGivenTests(unittest.IsolatedAsyncioTestCase):
+    """Reactions given were counted once per emoji and once more per post, so three emojis counted four."""
+
+    async def react(self, emojis_by_member: dict) -> dict:
+        import types
+        from unittest import mock
+        import hof_wrapped
+
+        class Users:
+            def __init__(self, ids):
+                self.ids = ids
+
+            def __aiter__(self):
+                async def gen():
+                    for user_id in self.ids:
+                        yield types.SimpleNamespace(id=user_id)
+                return gen()
+
+        author = 1
+        emojis = sorted({emoji for member_emojis in emojis_by_member.values() for emoji in member_emojis})
+        reactions = [types.SimpleNamespace(emoji=emoji, users=lambda emoji=emoji: Users(
+            [member for member, member_emojis in emojis_by_member.items() if emoji in member_emojis]))
+            for emoji in emojis]
+        message = types.SimpleNamespace(author=types.SimpleNamespace(id=author), reactions=reactions)
+
+        async def count(*_args, **_kwargs):
+            return len(reactions)
+
+        members = {user_id: hof_wrapped.User(user_id) for user_id in {author, *emojis_by_member}}
+        with mock.patch.dict(hof_wrapped.users, members, clear=True), \
+                mock.patch.object(hof_wrapped.message_reactions, "reaction_count", count):
+            await hof_wrapped.process_message_reactions(message, None)
+            return {user_id: user.reactionCount for user_id, user in hof_wrapped.users.items()}
+
+    async def test_three_emojis_on_a_post_count_three(self):
+        given = await self.react({2: ["🔥", "😂", "👏"]})
+
+        self.assertEqual(3, given[2])
+
+    async def test_one_emoji_counts_one(self):
+        given = await self.react({2: ["🔥"], 3: ["🔥", "😂"]})
+
+        self.assertEqual(1, given[2])
+        self.assertEqual(2, given[3])
+        self.assertEqual(0, given[1])

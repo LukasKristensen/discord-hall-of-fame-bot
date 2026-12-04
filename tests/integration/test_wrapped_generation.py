@@ -103,6 +103,40 @@ class WrappedGenerationTests(WrappedTestCase):
         self.assertEqual({str(BOB.id): 1}, self.wrapped(FIRST, ALICE.id)["fan_of_users"])
         self.assertEqual({str(ALICE.id): 1}, self.wrapped(FIRST, BOB.id)["users_fans"])
 
+    async def test_counts_each_reaction_given_once(self):
+        """Bob gave one emoji on each of Alice's two posts. It counted four, one more per post."""
+        await self.generate(FIRST)
+
+        self.assertEqual(2, self.wrapped(FIRST, BOB.id)["reaction_count"])
+        self.assertEqual(1, self.wrapped(FIRST, ALICE.id)["reaction_count"])
+
+    async def test_says_how_many_of_the_years_posts_it_counted(self):
+        """The script posts a server's Wrapped only when this is above 0."""
+        with mock.patch("builtins.print"):
+            self.assertEqual(3, await hof_wrapped.main(FIRST, self.bot, 3, self.connection))
+
+    async def test_a_server_with_posts_only_from_earlier_years_counts_none(self):
+        """It was posted a server Wrapped in December, because it had posts at all."""
+        self.feature(self.second_channel, 11, DAVE, {"🔥": [ALICE.id]}, created_at=YEAR_BEFORE)
+        self.execute("DELETE FROM hall_of_fame_message WHERE message_id = 10")
+
+        with mock.patch("builtins.print"):
+            self.assertEqual(0, await hof_wrapped.main(SECOND, self.bot, 3, self.connection))
+
+    async def test_the_earlier_years_posts_are_not_fetched(self):
+        """Each would be fetched from Discord only to be dropped for its year."""
+        fetched = []
+        fetch = self.first_channel.fetch_message
+
+        async def record(message_id):
+            fetched.append(message_id)
+            return await fetch(message_id)
+
+        with mock.patch.object(self.first_channel, "fetch_message", record):
+            await self.generate(FIRST)
+
+        self.assertEqual([1, 2, 3], sorted(fetched))
+
     async def test_records_the_channels_posts_came_from(self):
         await self.generate(FIRST)
 

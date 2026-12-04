@@ -1,3 +1,6 @@
+import datetime
+
+
 def create_hall_of_fame_message_table(connection):
     cursor = connection.cursor()
     cursor.execute("""
@@ -112,6 +115,26 @@ def get_all_hall_of_fame_messages_for_guild(connection, guild_id):
         SELECT * FROM hall_of_fame_message
         WHERE guild_id = %s
     """, (guild_id,))
+    columns = [desc[0] for desc in cursor.description]
+    results = [dict(zip(columns, row)) for row in cursor.fetchall()]
+    cursor.close()
+    return results
+
+def get_hall_of_fame_messages_for_guild_since_year(connection, guild_id, year):
+    """
+    A server's posts that can belong to a year's Wrapped: those featured from 1 January of that year on.
+
+    created_at is when a post was featured, which is never before the message was sent, so a message sent in
+    the year is never left out. There is no end to the range, since a message sent in December can be featured
+    in January; Wrapped drops the few sent in another year once it has fetched them. Served from the guild and
+    created_at index. created_at is a TIMESTAMP without a time zone holding UTC wall time, so the bound is naive
+    :param year: The year of the Wrapped
+    """
+    cursor = connection.cursor()
+    cursor.execute("""
+        SELECT * FROM hall_of_fame_message
+        WHERE guild_id = %s AND created_at >= %s
+    """, (guild_id, datetime.datetime(year, 1, 1)))
     columns = [desc[0] for desc in cursor.description]
     results = [dict(zip(columns, row)) for row in cursor.fetchall()]
     cursor.close()
