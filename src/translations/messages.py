@@ -391,21 +391,62 @@ WRAPPED_JUMP = "Jump to it"
 WRAPPED_SQUARES_BUTTON = "Year in squares"
 WRAPPED_TOP_BUTTON = "Top 10"
 WRAPPED_MINE_BUTTON = "Get my Wrapped"
-WRAPPED_PLAQUE_KICKER = "Hall of Fame Wrapped {year}"
-WRAPPED_PLAQUE_RANK = "#{rank} of {members} members"
-WRAPPED_PLAQUE_FAME = "## {fame}\n-# of {sent:,} messages this year reached the board"
-WRAPPED_PLAQUE_FAME_AVERAGE = " · server average {average}"
-WRAPPED_PLAQUE_STATS = ("**{posts}** posts featured · **{received}** reactions earned · **{given}** given · "
-                        "from **{channels}** channels")
-WRAPPED_PLAQUE_BEST = "**Best moment** · {count} reactions"
-WRAPPED_PLAQUE_FANS = "**Top fans** · {members}"
-WRAPPED_PLAQUE_FAN_OF = "**Fan of** · {members}"
-WRAPPED_PLAQUE_EMOJIS = "**Signature emojis** · {emojis}"
-WRAPPED_PLAQUE_CHANNELS = "**Home turf** · {channels}"
-WRAPPED_PLAQUE_RANKS = "-# Ranks in the server\n{ranks}"
+# The card is a star on the Hall of Fame walk: the member's name set in it, headline numbers below
+WRAPPED_WALK_KICKER = "-# HALL OF FAME WALK · {year}"
+WRAPPED_WALK_KICKER_RANKED = "-# HALL OF FAME WALK · STAR #{rank} OF {members} · {year}"
+WRAPPED_WALK_STAR_LAID = "star laid {date}"
+WRAPPED_WALK_YEAR_ON_WALK = "{ordinal} year on the walk"
+WRAPPED_WALK_ORDINALS = ("first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth",
+                         "tenth")
+# The fame rate as a heading, with bars comparing it with the server's
+WRAPPED_FAME_HEADING = "## {fame}"
+WRAPPED_FAME_MESSAGES = "-# of {name}'s {messages} messages reached the board"
+WRAPPED_FAME_MEMBER = "`{bar}` **{fame}** {name}"
+WRAPPED_FAME_SERVER = "`{bar}` {fame} server"
+WRAPPED_FAME_TIMES = "-# {times} times the server's rate"
+# The other headline numbers, as chips: the value in inline code, then its label
+WRAPPED_NUMBERS_HEADING = "### The year in numbers"
+WRAPPED_TILE_POSTS = "posts"
+WRAPPED_TILE_RECEIVED = "received"
+WRAPPED_TILE_GIVEN = "given"
+WRAPPED_TILE_SHARE = "of the board"
+WRAPPED_TILE_TO_BOARD = "to the board"
+WRAPPED_TILE_RANKS = "ranks"
+# What the chips are compared with, in a small line under them
+WRAPPED_NOTE_MORE_POSTS = "{count} more {posts} than {year}"
+WRAPPED_NOTE_FEWER_POSTS = "{count} fewer {posts} than {year}"
+WRAPPED_NOTE_SAME_POSTS = "as many posts as {year}"
+WRAPPED_NOTE_RANKS_UP = "up {count} {ranks} since {year}"
+WRAPPED_NOTE_RANKS_DOWN = "down {count} {ranks} since {year}"
+WRAPPED_NOTE_SAME_RANK = "same rank as {year}"
+WRAPPED_NOTE_WAIT = "{time} is a typical post's wait"
+# A bar in inline code, then the count and who it is
+WRAPPED_BAR_LINE = "`{bar}` {count} {member}"
+WRAPPED_WALK_FANS = "### Fans who stopped to look"
+WRAPPED_WALK_LOYAL = "-# loyal fans {count} · came back 3+ times"
+WRAPPED_WALK_FAN_OF = "### Stars {name} visited"
+WRAPPED_WALK_CO_STAR = "-# co-star {member} · {received} in, {given} out"
+WRAPPED_WALK_CHANNELS = "**Neighbourhoods ({count})** · {channels}"
+WRAPPED_WALK_EMOJIS = "**Signature** · {emojis}"
+WRAPPED_WALK_RANKS = "### Ranks"
+WRAPPED_RANK_CHIP = "`#{rank}` {label}"
+# The ranks ladder: the member just ahead, the member, the member just behind
+WRAPPED_LADDER_OTHER = "`{rank}` {member} {posts}"
+WRAPPED_LADDER_OWN = "`{rank}` **{name} · {posts}**"
+WRAPPED_WALK_RIVAL = " · rival, {ahead} ahead"
+# The member ranked just ahead has as many posts, and is ahead only by the order ranks were given in
+WRAPPED_WALK_RIVAL_LEVEL = " · rival, level on posts"
+WRAPPED_WALK_LIGHTS = "### When the lights are on"
+WRAPPED_WALK_BUSIEST = "busiest {month} ({posts})"
+# A Discord timestamp, so each reader sees the hour in their own time
+WRAPPED_WALK_HOUR = "around {time}"
+WRAPPED_WALK_RUN = "longest run {days}"
+# The reactions with their noun, so one reads "1 reaction"
+WRAPPED_WALK_BEST = "### Brightest moment\n**{reactions}**"
+WRAPPED_WALK_BEST_SPEED = "on the board in {time}"
 # The ranks Wrapped keeps, by their key in user_ranks, in the order the card lists them
-WRAPPED_RANK_LABELS = {"hallOfFameMessagePosts": "posts", "usersFans": "reactions received",
-                       "fanOfUsers": "reactions given", "mostUsedEmojis": "emojis used",
+WRAPPED_RANK_LABELS = {"hallOfFameMessagePosts": "posts", "usersFans": "received",
+                       "fanOfUsers": "given", "mostUsedEmojis": "emojis",
                        "mostUsedChannels": "channels"}
 WRAPPED_SQUARES_TITLE = "### {member}'s {year}, one square per day"
 WRAPPED_SQUARES_LEGEND = "-# · none   ▒ one   ▓ two   █ three or more posts featured that day"

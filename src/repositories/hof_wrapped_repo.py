@@ -117,6 +117,68 @@ def get_guild_wrapped_totals(connection, guild_id, year) -> dict:
     return {"members": members, "messages_sent": messages_sent, "posts": posts}
 
 
+def count_wrapped_posts(connection, guild_id, year) -> int:
+    """
+    Every post in a server's Wrapped for a year, for a member's share of the board. Members who asked not to be
+    featured are left out, as everywhere in the server's Wrapped
+    """
+    cursor = connection.cursor()
+    cursor.execute("""
+        SELECT COALESCE(SUM(hof_message_posts), 0) FROM hof_wrapped
+        WHERE guild_id = %s AND year = %s
+          AND NOT EXISTS (SELECT 1 FROM opted_out_member WHERE opted_out_member.user_id = hof_wrapped.user_id)
+    """, (guild_id, year))
+    row = cursor.fetchone()
+    cursor.close()
+    return int(row[0]) if row else 0
+
+
+def _neighbour(connection, guild_id, year, rank: int, ahead: bool) -> tuple[int, int, int] | None:
+    """
+    The member next to a rank in posts, as Wrapped stored it. Ranks were given one after another, so members with
+    the same number of posts still have ranks next to each other, and the card's ladder matches the ranks it shows.
+    A member who asked not to be featured since is skipped, as is a member without a post behind
+    """
+    comparison, order, posted = ("<", "DESC", "") if ahead else (">", "ASC", "AND hof_message_posts > 0")
+    cursor = connection.cursor()
+    cursor.execute(f"""
+        SELECT user_id, hof_message_posts, rank FROM (
+            SELECT user_id, hof_message_posts,
+                   (CASE WHEN user_ranks LIKE '{{%%'
+                         THEN user_ranks::jsonb ->> 'hallOfFameMessagePosts' END)::int AS rank
+            FROM hof_wrapped
+            WHERE guild_id = %s AND year = %s {posted}
+              AND NOT EXISTS (SELECT 1 FROM opted_out_member WHERE opted_out_member.user_id = hof_wrapped.user_id)
+        ) AS ranked
+        WHERE rank {comparison} %s
+        ORDER BY rank {order}
+        LIMIT 1
+    """, (guild_id, year, rank))
+    row = cursor.fetchone()
+    cursor.close()
+    return (row[0], row[1], row[2]) if row else None
+
+
+def find_member_ahead(connection, guild_id, year, rank: int) -> tuple[int, int, int] | None:
+    """
+    The member a Wrapped names as the rival: the one ranked just above the member in posts. A member who asked not
+    to be featured is never named
+    :param rank: The member's own rank in posts
+    :return: Their user ID, posts and rank in posts, or None for the top member
+    """
+    return _neighbour(connection, guild_id, year, rank, ahead=True)
+
+
+def find_member_behind(connection, guild_id, year, rank: int) -> tuple[int, int, int] | None:
+    """
+    The member just behind on a Wrapped's ranks ladder: the one ranked just below the member in posts, with at
+    least one post. A member who asked not to be featured is never named
+    :param rank: The member's own rank in posts
+    :return: Their user ID, posts and rank in posts, or None when nobody with a post is behind
+    """
+    return _neighbour(connection, guild_id, year, rank, ahead=False)
+
+
 def get_all_hof_wrapped_for_guild(connection, guild_id, year):
     """
     Every member's Wrapped in a guild for a year, for the server's Wrapped. Members who asked not to be
@@ -247,9 +309,16 @@ def delete_hof_wrapped_for_user_in_guild(connection, user_id, guild_id, year, co
     cursor.close()
 
 def check_if_guild_wrapped_data_exists(connection, guild_id, year):
+    """
+    Whether a server has a Wrapped for a year: a member with a post that year who can still be shown. Rows of
+    members who only reacted say nothing about the server's year, and members who asked not to be featured are
+    left out of the server's Wrapped, so a server with only those has none to show
+    """
     cursor = connection.cursor()
     cursor.execute("""
-        SELECT 1 FROM hof_wrapped WHERE guild_id = %s AND year = %s
+        SELECT 1 FROM hof_wrapped WHERE guild_id = %s AND year = %s AND hof_message_posts > 0
+          AND NOT EXISTS (SELECT 1 FROM opted_out_member WHERE opted_out_member.user_id = hof_wrapped.user_id)
+        LIMIT 1
     """, (guild_id, year))
     exists = cursor.fetchone() is not None
     cursor.close()

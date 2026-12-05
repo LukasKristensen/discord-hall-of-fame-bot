@@ -1490,7 +1490,7 @@ class WrappedWithoutTheAuthorTests(unittest.IsolatedAsyncioTestCase):
         fetched = []
         guild = types.SimpleNamespace(id=200, get_channel=lambda channel_id: fetched.append(channel_id))
         with unittest.mock.patch.object(hof_wrapped.hall_of_fame_message_repo,
-                                        "get_all_hall_of_fame_messages_for_guild", lambda *_args: rows):
+                                        "get_hall_of_fame_messages_for_guild_since_year", lambda *_args: rows):
             await hof_wrapped.process_hof_messages_from_db(guild, FakeConnection())
 
         self.assertEqual([], fetched)
