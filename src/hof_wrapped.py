@@ -753,4 +753,4 @@ if __name__ == "__main__":
     # Decided the same way as for the bot, where an unset flag means production
     bot.token = os.getenv('DEV_KEY') if environment.is_development() else os.getenv('KEY')
 
-    bot.run(bot.token)
+    bot.run(bot.token)
