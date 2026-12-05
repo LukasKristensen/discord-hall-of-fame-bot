@@ -502,6 +502,15 @@ class WrappedRacesTests(WrappedTestCase):
         self.assertEqual(0, posts)
         self.assertEqual([], self.rows("SELECT user_id FROM hof_wrapped WHERE guild_id = %s", (SECOND,)))
 
+    async def test_a_server_whose_only_poster_opts_out_afterwards_has_no_wrapped_to_show(self):
+        """Dave's row is kept, but /server_hof_wrapped leaves him out, so it showed an empty recap."""
+        await self.generate(SECOND)
+        opt_out_repo.set_opted_out(self.connection, DAVE.id, True)
+
+        self.assertIsNotNone(self.wrapped(SECOND, DAVE.id))
+        self.assertFalse(hof_wrapped_repo.check_if_guild_wrapped_data_exists(self.connection, SECOND,
+                                                                             version.WRAPPED_YEAR))
+
 
 @skip_without_database
 class FanListsLockTests(DatabaseTestCase):

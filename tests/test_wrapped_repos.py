@@ -169,6 +169,13 @@ class CheckIfGuildWrappedDataExistsTests(unittest.TestCase):
 
         self.assertIn("hof_message_posts > 0", connection.queries[0])
 
+    def test_leaves_out_members_who_asked_not_to_be_featured(self):
+        """The server's Wrapped leaves them out, so a server with only them would show an empty recap"""
+        connection = FakeConnection(row=None)
+        hof_wrapped_repo.check_if_guild_wrapped_data_exists(connection, 200, 2025)
+
+        self.assertIn("NOT EXISTS (SELECT 1 FROM opted_out_member", connection.queries[0])
+
 
 class InsertHofWrappedTests(unittest.TestCase):
     def test_writes_every_field(self):

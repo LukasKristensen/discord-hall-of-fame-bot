@@ -310,12 +310,15 @@ def delete_hof_wrapped_for_user_in_guild(connection, user_id, guild_id, year, co
 
 def check_if_guild_wrapped_data_exists(connection, guild_id, year):
     """
-    Whether a server has a Wrapped for a year: a member with a post that year. Rows of members who only reacted
-    say nothing about the server's year, so a server whose rows are all without a post has none
+    Whether a server has a Wrapped for a year: a member with a post that year who can still be shown. Rows of
+    members who only reacted say nothing about the server's year, and members who asked not to be featured are
+    left out of the server's Wrapped, so a server with only those has none to show
     """
     cursor = connection.cursor()
     cursor.execute("""
-        SELECT 1 FROM hof_wrapped WHERE guild_id = %s AND year = %s AND hof_message_posts > 0 LIMIT 1
+        SELECT 1 FROM hof_wrapped WHERE guild_id = %s AND year = %s AND hof_message_posts > 0
+          AND NOT EXISTS (SELECT 1 FROM opted_out_member WHERE opted_out_member.user_id = hof_wrapped.user_id)
+        LIMIT 1
     """, (guild_id, year))
     exists = cursor.fetchone() is not None
     cursor.close()
