@@ -622,7 +622,7 @@ def wrapped_container(summary: Summary, name: str, avatar_url: str | None, best_
 
     if summary.best_post_reactions:
         container.add_item(discord.ui.Separator())
-        best = messages.WRAPPED_WALK_BEST.format(count=summary.best_post_reactions)
+        best = messages.WRAPPED_WALK_BEST.format(reactions=counted(summary.best_post_reactions, "reaction"))
         best_row = next((post for post in walk.posts if post["message_id"] == summary.best_post_message_id), None)
         speed = minutes_to_board(best_row) if best_row else None
         if speed is not None:

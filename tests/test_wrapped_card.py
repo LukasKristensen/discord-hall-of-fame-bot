@@ -324,8 +324,14 @@ class WalkCardTests(unittest.TestCase):
     def test_the_brightest_moment_says_how_fast_it_reached_the_board(self):
         text = texts(self.card(walk()))
 
-        self.assertIn(messages.WRAPPED_WALK_BEST.format(count=41) + " · "
+        self.assertIn(messages.WRAPPED_WALK_BEST.format(reactions="41 reactions") + " · "
                       + messages.WRAPPED_WALK_BEST_SPEED.format(time="47 minutes"), text)
+
+    def test_a_best_post_with_one_reaction_says_reaction(self):
+        text = texts(self.card(walk(), most_reacted_post_reaction_count=1))
+
+        self.assertIn("**1 reaction**", text)
+        self.assertNotIn("1 reactions", text)
 
     def test_has_the_cards_a_jump_link_and_an_invite(self):
         labels = buttons(self.card(walk()))

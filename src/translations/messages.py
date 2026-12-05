@@ -441,7 +441,8 @@ WRAPPED_WALK_BUSIEST = "busiest {month} ({posts})"
 # A Discord timestamp, so each reader sees the hour in their own time
 WRAPPED_WALK_HOUR = "around {time}"
 WRAPPED_WALK_RUN = "longest run {days}"
-WRAPPED_WALK_BEST = "### Brightest moment\n**{count} reactions**"
+# The reactions with their noun, so one reads "1 reaction"
+WRAPPED_WALK_BEST = "### Brightest moment\n**{reactions}**"
 WRAPPED_WALK_BEST_SPEED = "on the board in {time}"
 # The ranks Wrapped keeps, by their key in user_ranks, in the order the card lists them
 WRAPPED_RANK_LABELS = {"hallOfFameMessagePosts": "posts", "usersFans": "received",
