@@ -134,6 +134,24 @@ class WrappedGenerationTests(WrappedTestCase):
         self.assertFalse(hof_wrapped_repo.check_if_guild_wrapped_data_exists(self.connection, SECOND,
                                                                              version.WRAPPED_YEAR))
 
+    async def test_a_server_whose_posts_could_not_be_read_is_tried_again(self):
+        """An outage looked like an empty year, and the server was marked done and never made."""
+        async def outage(_message_id):
+            raise ConnectionError("Discord could not be reached")
+
+        with mock.patch.object(self.second_channel, "fetch_message", outage), \
+                self.assertRaises(hof_wrapped.WrappedIncomplete):
+            await self.generate(SECOND)
+
+        self.assertEqual([], self.rows("SELECT user_id FROM hof_wrapped WHERE guild_id = %s", (SECOND,)))
+
+    async def test_a_server_whose_posts_were_deleted_is_done(self):
+        """A later run would not find them either, so it is an empty year."""
+        del self.second_channel.messages[10]
+
+        with mock.patch("builtins.print"):
+            self.assertEqual(0, await hof_wrapped.main(SECOND, self.bot, 3, self.connection))
+
     async def test_the_earlier_years_posts_are_not_fetched(self):
         """Each would be fetched from Discord only to be dropped for its year."""
         fetched = []
@@ -444,6 +462,30 @@ class WrappedRacesTests(WrappedTestCase):
 
         self.assertIsNone(self.wrapped(FIRST, BOB.id))
         self.assertNotIn(str(BOB.id), self.wrapped(FIRST, ALICE.id)["users_fans"])
+
+    async def main_with(self, guild_id, after_reading) -> int:
+        read_posts = hof_wrapped.process_hof_messages_from_db
+
+        async def read_then(guild, connection):
+            result = await read_posts(guild, connection)
+            after_reading()
+            return result
+
+        with mock.patch.object(hof_wrapped, "process_hof_messages_from_db", read_then), \
+                mock.patch("builtins.print"):
+            return await hof_wrapped.main(guild_id, self.bot, 3, self.connection)
+
+    async def test_says_only_the_posts_saved_after_a_member_opts_out(self):
+        """Alice's two posts were counted when read, so the server's Wrapped was announced with three."""
+        posts = await self.main_with(FIRST, lambda: opt_out_repo.set_opted_out(self.connection, ALICE.id, True))
+
+        self.assertEqual(1, posts)
+
+    async def test_a_server_whose_only_poster_opts_out_is_not_announced(self):
+        posts = await self.main_with(SECOND, lambda: opt_out_repo.set_opted_out(self.connection, DAVE.id, True))
+
+        self.assertEqual(0, posts)
+        self.assertEqual([], self.rows("SELECT user_id FROM hof_wrapped WHERE guild_id = %s", (SECOND,)))
 
 
 @skip_without_database

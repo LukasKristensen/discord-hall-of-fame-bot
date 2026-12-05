@@ -18,8 +18,14 @@ import commands as commands_module
 
 users = {}
 total_hall_of_fame_posts = 0
+# The year's posts Discord did not hand over for a reason a later run may not meet, such as an outage
+posts_not_read = 0
 rankings = None
 reactionThreshold: int
+
+
+class WrappedIncomplete(Exception):
+    """None of a server's posts that year could be read, so its year cannot be told apart from an empty one"""
 
 class User:
     def __init__(self, user_id):
@@ -138,6 +144,7 @@ def print_progress(step: str, done: int, total: int, every: int, started: dateti
 
 
 async def process_hof_messages_from_db(guild: discord.Guild, connection):
+    global posts_not_read
     # Only posts featured this year or later, so the earlier years' posts are not fetched from Discord one by one
     messages = hall_of_fame_message_repo.get_hall_of_fame_messages_for_guild_since_year(
         connection, guild.id, version.WRAPPED_YEAR)
@@ -160,8 +167,13 @@ async def process_hof_messages_from_db(guild: discord.Guild, connection):
             continue
         try:
             message = await channel.fetch_message(message_id)
+        except (discord.NotFound, discord.Forbidden):
+            # Deleted since, or out of the bot's reach: a later run would not read it either
+            continue
         except Exception:
-            continue  # Skip if message not found or fetch fails
+            # Discord could not be reached or answered with an error, which a later run may not meet
+            posts_not_read += 1
+            continue
         if message.author.bot or message.author.id not in users:
             continue
         if message.created_at.year != version.WRAPPED_YEAR:
@@ -404,16 +416,20 @@ def save_user_wrapped_to_db(guild_id, user, year):
 async def main(guild_id: int, bot: commands.Bot, get_reaction_threshold: int, connection) -> int:
     """
     Make and save the server's Wrapped for WRAPPED_YEAR
-    :return: How many of the year's posts it counted, 0 when nothing was saved
+    :return: The posts saved in the server's Wrapped, 0 when nothing was saved
+    :raises WrappedIncomplete: When none of the year's posts could be read and some failed for a reason a later
+        run may not meet. Nothing is saved
     """
     global rankings
     global reactionThreshold
     global total_hall_of_fame_posts
+    global posts_not_read
     reactionThreshold = get_reaction_threshold
     # Wrapped runs server after server in one process. Without starting over, every member of the
     # servers done before would be saved again under this one, with their other servers' stats
     users.clear()
     total_hall_of_fame_posts = 0
+    posts_not_read = 0
     rankings = None
 
     print(f"Hall Of Fame Wrapped {version.WRAPPED_YEAR} is being prepared... 🎁")
@@ -438,8 +454,12 @@ async def main(guild_id: int, bot: commands.Bot, get_reaction_threshold: int, co
                                    - opt_out_repo.find_opted_out(connection, users))
 
     # Every member ever featured is read in, so a year without posts would still save a row for each of them,
-    # all without a post. That year has no Wrapped, so nothing is saved and the server's is not announced
-    if total_hall_of_fame_posts == 0:
+    # all without a post. That year has no Wrapped, so nothing is saved and the server's is not announced.
+    # Counted after the members who are gone were left out, whose posts no longer count
+    if not any(user.hallOfFameMessagePosts for user in users.values()):
+        # Not one post was read, and some could not be: an outage, not an empty year, so a later run tries again
+        if total_hall_of_fame_posts == 0 and posts_not_read:
+            raise WrappedIncomplete(f"{posts_not_read} of the year's posts could not be read from Discord")
         print(f"No posts were featured in {version.WRAPPED_YEAR}, so no Wrapped was saved")
         return 0
 
@@ -460,7 +480,9 @@ async def main(guild_id: int, bot: commands.Bot, get_reaction_threshold: int, co
     for user in users.values():
         save_user_wrapped_to_db(guild.id, user, version.WRAPPED_YEAR)
     forget_members_who_deleted_meanwhile(connection, guild_id)
-    return total_hall_of_fame_posts
+    # What was saved, after members who deleted their data or asked not to be featured meanwhile were left out,
+    # so a server whose posters all left is not announced
+    return hof_wrapped_repo.count_wrapped_posts(connection, guild_id, version.WRAPPED_YEAR)
 
 
 # Discord's message search, which counts a member's messages. It also sends the one result asked for, which is
@@ -710,7 +732,12 @@ if __name__ == "__main__":
             guild_id = guild.id
             reaction_threshold = server_config_repo.get_parameter_value(connection, guild_id, "reaction_threshold")
 
-            posts_this_year = await main(guild_id, bot, reaction_threshold, connection)
+            try:
+                posts_this_year = await main(guild_id, bot, reaction_threshold, connection)
+            except WrappedIncomplete as error:
+                # Left unfinished rather than marked done, so the next run makes this server's Wrapped
+                print(f"Hall Of Fame Wrapped not made for guild {guild.id}, it is tried again next run: {error}")
+                continue
             completion_time = datetime.datetime.now() - start_time
             print(f"Completed Hall Of Fame Wrapped for guild {guild.name} (ID: {guild.id}) in {completion_time.total_seconds()} seconds.")
 
@@ -726,4 +753,4 @@ if __name__ == "__main__":
     # Decided the same way as for the bot, where an unset flag means production
     bot.token = os.getenv('DEV_KEY') if environment.is_development() else os.getenv('KEY')
 
-    bot.run(bot.token)
+    bot.run(bot.token)
