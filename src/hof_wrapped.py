@@ -437,6 +437,12 @@ async def main(guild_id: int, bot: commands.Bot, get_reaction_threshold: int, co
     leave_out_members_who_are_gone(members_still_credited(connection, guild_id)
                                    - opt_out_repo.find_opted_out(connection, users))
 
+    # Every member ever featured is read in, so a year without posts would still save a row for each of them,
+    # all without a post. That year has no Wrapped, so nothing is saved and the server's is not announced
+    if total_hall_of_fame_posts == 0:
+        print(f"No posts were featured in {version.WRAPPED_YEAR}, so no Wrapped was saved")
+        return 0
+
     rankings = rank_stats(users)
 
     # A fame rate needs a post that year. Every member ever featured in the server is read in, and with

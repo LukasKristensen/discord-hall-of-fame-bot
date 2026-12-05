@@ -123,6 +123,17 @@ class WrappedGenerationTests(WrappedTestCase):
         with mock.patch("builtins.print"):
             self.assertEqual(0, await hof_wrapped.main(SECOND, self.bot, 3, self.connection))
 
+    async def test_a_year_without_posts_saves_no_wrapped(self):
+        """Every member ever featured was saved without a post, so /server_hof_wrapped found a Wrapped for it."""
+        self.feature(self.second_channel, 11, DAVE, {"🔥": [ALICE.id]}, created_at=YEAR_BEFORE)
+        self.execute("DELETE FROM hall_of_fame_message WHERE message_id = 10")
+
+        await self.generate(SECOND)
+
+        self.assertEqual([], self.rows("SELECT user_id FROM hof_wrapped WHERE guild_id = %s", (SECOND,)))
+        self.assertFalse(hof_wrapped_repo.check_if_guild_wrapped_data_exists(self.connection, SECOND,
+                                                                             version.WRAPPED_YEAR))
+
     async def test_the_earlier_years_posts_are_not_fetched(self):
         """Each would be fetched from Discord only to be dropped for its year."""
         fetched = []
@@ -487,6 +498,58 @@ class FanListsLockTests(DatabaseTestCase):
         self.connection.commit()
 
         self.assertEqual({}, self.fan_list())
+
+@skip_without_database
+class LadderNeighbourTests(DatabaseTestCase):
+    """The card's ranks ladder picks the members ranked next to the member, as Wrapped stored the ranks."""
+
+    def save(self, user_id, posts, rank, user_ranks=None):
+        hof_wrapped_repo.insert_hof_wrapped(
+            self.connection, guild_id=FIRST, user_id=user_id, year=version.WRAPPED_YEAR, reaction_count=0,
+            hof_message_posts=posts, most_used_channels="{}", most_used_emojis="{}",
+            most_reacted_post_message_id=None, most_reacted_post_channel_id=None,
+            most_reacted_post_reaction_count=0, fan_of_users="{}", users_fans="{}",
+            user_ranks=user_ranks or json.dumps({"hallOfFameMessagePosts": rank, "usersFans": 1}))
+
+    def neighbours(self, rank):
+        return (hof_wrapped_repo.find_member_ahead(self.connection, FIRST, version.WRAPPED_YEAR, rank),
+                hof_wrapped_repo.find_member_behind(self.connection, FIRST, version.WRAPPED_YEAR, rank))
+
+    def test_a_member_level_on_posts_is_still_the_next_rung(self):
+        """Ranked 2 and 3 with 6 posts each: a strictly-more query skipped from #3 straight to #1."""
+        self.save(ALICE.id, 9, 1)
+        self.save(BOB.id, 6, 2)
+        self.save(CAROL.id, 6, 3)
+        self.save(DAVE.id, 4, 4)
+
+        self.assertEqual(((BOB.id, 6, 2), (DAVE.id, 4, 4)), self.neighbours(3))
+        self.assertEqual(((ALICE.id, 9, 1), (CAROL.id, 6, 3)), self.neighbours(2))
+
+    def test_the_top_and_the_last_member_with_a_post(self):
+        self.save(ALICE.id, 9, 1)
+        self.save(BOB.id, 6, 2)
+        self.save(CAROL.id, 0, 3)
+
+        self.assertEqual((None, (BOB.id, 6, 2)), self.neighbours(1))
+        self.assertEqual(((ALICE.id, 9, 1), None), self.neighbours(2))
+
+    def test_skips_a_member_who_asked_not_to_be_featured(self):
+        self.save(ALICE.id, 9, 1)
+        self.save(BOB.id, 6, 2)
+        self.save(CAROL.id, 4, 3)
+        self.save(DAVE.id, 2, 4)
+        opt_out_repo.set_opted_out(self.connection, BOB.id, True)
+        opt_out_repo.set_opted_out(self.connection, DAVE.id, True)
+
+        self.assertEqual(((ALICE.id, 9, 1), None), self.neighbours(3))
+
+    def test_ranks_stored_in_another_shape_are_passed_over(self):
+        self.save(ALICE.id, 9, None, user_ranks="1")
+        self.save(BOB.id, 6, None, user_ranks="{}")
+        self.save(CAROL.id, 4, 3)
+
+        self.assertEqual((None, None), self.neighbours(3))
+
 
 if __name__ == "__main__":
     unittest.main()

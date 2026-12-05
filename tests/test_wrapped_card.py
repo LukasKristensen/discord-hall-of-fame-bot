@@ -299,6 +299,12 @@ class WalkCardTests(unittest.TestCase):
         self.assertIn("`▲` <@55> 7 posts · rival, 1 post ahead", text)
         self.assertIn("`▼` <@56> 1 post", text)
 
+    def test_a_rival_level_on_posts(self):
+        """Ranked just ahead only by the order ranks were given in"""
+        text = texts(self.card(walk(rival=(55, 6, 1))))
+
+        self.assertIn("`#1` <@55> 6 posts" + messages.WRAPPED_WALK_RIVAL_LEVEL, text)
+
     def test_the_top_member_has_nobody_ahead(self):
         text = texts(self.card(walk(rival=None), user_ranks=json.dumps({"hallOfFameMessagePosts": 1})))
 
@@ -479,15 +485,15 @@ class WalkFactTests(unittest.TestCase):
 
 
 class LoadWalkTests(unittest.TestCase):
-    def load(self, last_year=None, posts=6):
+    def load(self, last_year=None, **row):
         asked = {}
 
-        def ahead(_connection, guild_id, year, member_posts):
-            asked["ahead"] = (guild_id, year, member_posts)
+        def ahead(_connection, guild_id, year, rank):
+            asked["ahead"] = (guild_id, year, rank)
             return (55, 9, 1)
 
-        def behind(_connection, guild_id, year, member_posts):
-            asked["behind"] = (guild_id, year, member_posts)
+        def behind(_connection, guild_id, year, rank):
+            asked["behind"] = (guild_id, year, rank)
             return (56, 4, 3)
 
         with mock.patch.object(wrapped_card.hof_wrapped_repo, "get_hof_wrapped",
@@ -497,7 +503,7 @@ class LoadWalkTests(unittest.TestCase):
                 mock.patch.object(wrapped_card.hof_wrapped_repo, "count_wrapped_posts", lambda *_args: 100), \
                 mock.patch.object(wrapped_card.hof_wrapped_repo, "find_member_ahead", ahead), \
                 mock.patch.object(wrapped_card.hof_wrapped_repo, "find_member_behind", behind):
-            loaded = wrapped_card.load_walk(object(), wrapped_row(hof_message_posts=posts))
+            loaded = wrapped_card.load_walk(object(), wrapped_row(**row))
         return loaded, asked
 
     def test_reads_last_year_the_board_and_the_members_around(self):
@@ -506,8 +512,9 @@ class LoadWalkTests(unittest.TestCase):
 
         self.assertEqual(wrapped_card.Walk(posts=WALK_POSTS, last_year_posts=4, last_year_rank=7, board_posts=100,
                                            rival=(55, 9, 1), behind=(56, 4, 3)), loaded)
-        self.assertEqual((GUILD_ID, YEAR, 6), asked["ahead"])
-        self.assertEqual((GUILD_ID, YEAR, 6), asked["behind"])
+        # By the member's stored rank, so members level on posts stay on the rungs next to them
+        self.assertEqual((GUILD_ID, YEAR, 2), asked["ahead"])
+        self.assertEqual((GUILD_ID, YEAR, 2), asked["behind"])
 
     def test_a_member_new_this_year_has_nothing_to_compare(self):
         loaded, _asked = self.load()
@@ -520,13 +527,14 @@ class LoadWalkTests(unittest.TestCase):
 
         self.assertIsNone(loaded.last_year_rank)
 
-    def test_nobody_is_asked_about_for_a_member_without_posts(self):
-        loaded, asked = self.load(posts=0)
+    def test_nobody_is_asked_about_for_a_member_without_posts_or_a_rank(self):
+        for row in ({"hof_message_posts": 0}, {"user_ranks": json.dumps({})}, {"user_ranks": "1"}):
+            with self.subTest(row=row):
+                loaded, asked = self.load(**row)
 
-        self.assertIsNone(loaded.rival)
-        self.assertIsNone(loaded.behind)
-        self.assertNotIn("ahead", asked)
-        self.assertNotIn("behind", asked)
+                self.assertIsNone(loaded.rival)
+                self.assertIsNone(loaded.behind)
+                self.assertEqual({}, asked)
 
 
 class SendWrappedTests(unittest.IsolatedAsyncioTestCase):

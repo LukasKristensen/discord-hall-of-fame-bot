@@ -434,6 +434,8 @@ WRAPPED_RANK_CHIP = "`#{rank}` {label}"
 WRAPPED_LADDER_OTHER = "`{rank}` {member} {posts}"
 WRAPPED_LADDER_OWN = "`{rank}` **{name} · {posts}**"
 WRAPPED_WALK_RIVAL = " · rival, {ahead} ahead"
+# The member ranked just ahead has as many posts, and is ahead only by the order ranks were given in
+WRAPPED_WALK_RIVAL_LEVEL = " · rival, level on posts"
 WRAPPED_WALK_LIGHTS = "### When the lights are on"
 WRAPPED_WALK_BUSIEST = "busiest {month} ({posts})"
 # A Discord timestamp, so each reader sees the hour in their own time

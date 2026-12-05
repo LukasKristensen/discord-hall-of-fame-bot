@@ -169,19 +169,28 @@ def load_walk(connection, row: dict) -> Walk:
     total and the members ahead and behind leave out members who asked not to be featured
     """
     guild_id, user_id, year = row["guild_id"], row["user_id"], row["year"]
-    posts = row.get("hof_message_posts") or 0
+    # The ladder needs a post and a rank to stand on; it is found by the stored rank, so members level on posts
+    # still sit on the rungs next to each other, in the order the ranks show
+    rank = posts_rank(row.get("user_ranks")) if row.get("hof_message_posts") else None
     last_year = hof_wrapped_repo.get_hof_wrapped(connection, guild_id, user_id, year - 1)
-    last_ranks = json.loads((last_year or {}).get("user_ranks") or "{}")
-    if not isinstance(last_ranks, dict):
-        last_ranks = {}
     return Walk(
         posts=hall_of_fame_message_repo.get_member_posts(connection, guild_id, user_id),
         last_year_posts=last_year.get("hof_message_posts") if last_year else None,
-        last_year_rank=last_ranks.get("hallOfFameMessagePosts"),
+        last_year_rank=posts_rank((last_year or {}).get("user_ranks")),
         board_posts=hof_wrapped_repo.count_wrapped_posts(connection, guild_id, year),
-        rival=hof_wrapped_repo.find_member_ahead(connection, guild_id, year, posts) if posts else None,
-        behind=hof_wrapped_repo.find_member_behind(connection, guild_id, year, posts) if posts else None,
+        rival=hof_wrapped_repo.find_member_ahead(connection, guild_id, year, rank) if rank else None,
+        behind=hof_wrapped_repo.find_member_behind(connection, guild_id, year, rank) if rank else None,
     )
+
+
+def posts_rank(user_ranks) -> int | None:
+    """A member's stored rank in posts, None when it is missing or stored in another shape"""
+    try:
+        ranks = json.loads(user_ranks or "{}")
+    except (TypeError, ValueError):
+        return None
+    rank = ranks.get("hallOfFameMessagePosts") if isinstance(ranks, dict) else None
+    return rank if isinstance(rank, int) else None
 
 
 def fame_rate(posts: int, messages_sent: int | None) -> int | None:
@@ -504,7 +513,8 @@ def ladder_lines(summary: Summary, walk: Walk, name: str) -> list[str]:
         member, posts, rank = walk.rival
         lines.append(messages.WRAPPED_LADDER_OTHER.format(rank=f"#{rank}" if rank else "▲", member=f"<@{member}>",
                                                           posts=counted(posts, "post"))
-                     + messages.WRAPPED_WALK_RIVAL.format(ahead=counted(posts - summary.posts, "post")))
+                     + (messages.WRAPPED_WALK_RIVAL.format(ahead=counted(posts - summary.posts, "post"))
+                        if posts > summary.posts else messages.WRAPPED_WALK_RIVAL_LEVEL))
     lines.append(messages.WRAPPED_LADDER_OWN.format(rank=f"#{summary.rank}" if summary.rank else "·", name=name,
                                                     posts=counted(summary.posts, "post")))
     if walk.behind:
