@@ -25,7 +25,7 @@ reactionThreshold: int
 
 
 class WrappedIncomplete(Exception):
-    """None of a server's posts that year could be read, so its year cannot be told apart from an empty one"""
+    """Some of a server's posts that year could not be read, so its numbers would be short or its year look empty"""
 
 class User:
     def __init__(self, user_id):
@@ -417,8 +417,8 @@ async def main(guild_id: int, bot: commands.Bot, get_reaction_threshold: int, co
     """
     Make and save the server's Wrapped for WRAPPED_YEAR
     :return: The posts saved in the server's Wrapped, 0 when nothing was saved
-    :raises WrappedIncomplete: When none of the year's posts could be read and some failed for a reason a later
-        run may not meet. Nothing is saved
+    :raises WrappedIncomplete: When any of the year's posts could not be read for a reason a later run may not
+        meet. Nothing is saved
     """
     global rankings
     global reactionThreshold
@@ -446,6 +446,11 @@ async def main(guild_id: int, bot: commands.Bot, get_reaction_threshold: int, co
     if not server_config_repo.check_if_guild_exists(connection, guild_id):
         print(f"The server left while its Wrapped was prepared, so none was saved")
         return 0
+    # A post Discord did not hand over would be missing from its author's and its fans' numbers, and an outage
+    # would look like an empty year. discord.py already retries server errors and rate limits within each
+    # request, so a post still unread is worth stopping for: nothing is saved, and a later run tries again
+    if posts_not_read:
+        raise WrappedIncomplete(f"{posts_not_read} of the year's posts could not be read from Discord")
     # A member who deleted their data while the posts were read is left out. A member who asked not to be
     # featured keeps their earlier posts, but Wrapped records whose posts they reacted to, which is new data
     # about them, so they are left out too. Checked after the posts were read, so asking while Wrapped runs
@@ -457,9 +462,6 @@ async def main(guild_id: int, bot: commands.Bot, get_reaction_threshold: int, co
     # all without a post. That year has no Wrapped, so nothing is saved and the server's is not announced.
     # Counted after the members who are gone were left out, whose posts no longer count
     if not any(user.hallOfFameMessagePosts for user in users.values()):
-        # Not one post was read, and some could not be: an outage, not an empty year, so a later run tries again
-        if total_hall_of_fame_posts == 0 and posts_not_read:
-            raise WrappedIncomplete(f"{posts_not_read} of the year's posts could not be read from Discord")
         print(f"No posts were featured in {version.WRAPPED_YEAR}, so no Wrapped was saved")
         return 0
 

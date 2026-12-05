@@ -145,6 +145,21 @@ class WrappedGenerationTests(WrappedTestCase):
 
         self.assertEqual([], self.rows("SELECT user_id FROM hof_wrapped WHERE guild_id = %s", (SECOND,)))
 
+    async def test_one_post_that_could_not_be_read_saves_nothing(self):
+        """Alice would have been saved with one post of two, and Bob as the fan of one."""
+        fetch = self.first_channel.fetch_message
+
+        async def one_fails(message_id):
+            if message_id == 2:
+                raise ConnectionError("Discord could not be reached")
+            return await fetch(message_id)
+
+        with mock.patch.object(self.first_channel, "fetch_message", one_fails), \
+                self.assertRaises(hof_wrapped.WrappedIncomplete):
+            await self.generate(FIRST)
+
+        self.assertEqual([], self.rows("SELECT user_id FROM hof_wrapped WHERE guild_id = %s", (FIRST,)))
+
     async def test_a_server_whose_posts_were_deleted_is_done(self):
         """A later run would not find them either, so it is an empty year."""
         del self.second_channel.messages[10]
