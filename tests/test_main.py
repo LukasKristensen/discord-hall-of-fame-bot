@@ -835,8 +835,7 @@ class UpdateSettingTests(CommandTestCase):
         self.assertTrue(changed)
         self.assertEqual([(GUILD_ID, "ignore_bot_messages", True)], self.writes)
         self.assertTrue(self.server.ignore_bot_messages)
-        self.assertEqual(["✅ Ignore messages from bots: **On**\n" + messages.SETTING_MOVED_NOTE],
-                         interaction.response.messages)
+        self.assertEqual(["✅ Ignore messages from bots: **On**"], interaction.response.messages)
 
     async def test_confirms_a_change_where_the_channel_can_see_it(self):
         """A settings change affects everybody, so it is announced rather than whispered."""
@@ -1167,6 +1166,9 @@ class SetHallOfFameChannelCommandTests(CommandTestCase):
         self.assertIn(interaction.user.mention, channel.sent[0])
         self.assertIn("**5**", channel.sent[0])
         self.assertIn(messages.WHY_HINT, channel.sent[0])
+        # Both ways to change the threshold: its own command and the /config form
+        self.assertIn(command_refs.SET_REACTION_THRESHOLD, channel.sent[0])
+        self.assertIn(command_refs.CONFIG, channel.sent[0])
 
     async def test_still_confirms_the_move_when_the_announcement_cannot_be_posted(self):
         """The board has moved by then, so failing the command would tell the member the opposite."""

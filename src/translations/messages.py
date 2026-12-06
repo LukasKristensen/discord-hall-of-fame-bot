@@ -5,7 +5,8 @@ BOT_PERMISSIONS_ERROR = "The bot does not have the required permissions to setup
 SERVER_ALREADY_SETUP = "The server is already set up"
 CUSTOM_EMOJI_CHECK_DISABLED = (
     "The emoji whitelist is not turned on for this server. Someone with the Manage Server permission can turn "
-    f"it on with {command_refs.CONFIG}: press **Change settings** and tick **Only count whitelisted emojis**."
+    f"it on with {command_refs.CUSTOM_EMOJI_CHECK_LOGIC}, or in {command_refs.CONFIG}: press **Change settings** "
+    "and tick **Only count whitelisted emojis**."
 )
 # /invite and /vote answer with link buttons, so the text says why to click and leaves the URL to the button
 VOTE_MESSAGE = "Votes on top.gg help more servers find Hall of Fame. You can vote every 12 hours."
@@ -195,10 +196,6 @@ SETTINGS_RULE_OPTIONS = {
 }
 WHITELIST_ON_NOTE = (f"Manage the list with {command_refs.WHITELIST_EMOJI}, {command_refs.UNWHITELIST_EMOJI} "
                      f"and {command_refs.CLEAR_WHITELIST}.")
-# Added to every answer of the single-setting commands for the release before they are removed, so admins
-# learn where the settings went before the commands disappear
-SETTING_MOVED_NOTE = (f"-# This command is being retired. Change this and every other setting in one form with "
-                      f"{command_refs.CONFIG}.")
 CONFIG_MOVED_NOTE = f"-# This command is being renamed to {command_refs.CONFIG}, which shows the same settings."
 CHAT_IN_BOARD_OFF_NOTE = "Messages members post in the Hall of Fame channel will be removed."
 HIDE_BELOW_THRESHOLD_ON_NOTE = "They show again once they are back above it."
@@ -217,10 +214,12 @@ HOF_WELCOME = ("🎉 **Welcome to the Hall of Fame!** 🎉\n"
                "🔧 **Customize your setup** (needs the Manage Server permission)**:**\n"
                f"   • Press **{SETTINGS_SET_UP_BUTTON}** below to change every setting in one form: the threshold, "
                "how reactions are counted (e.g. all votes on a message, not just the highest reaction) and more\n"
-               f"   • See and change your settings any time with {command_refs.CONFIG}\n\n"
+               f"   • See and change your settings any time with {command_refs.CONFIG}\n"
+               f"   • Or change one at a time, such as the threshold with {command_refs.SET_REACTION_THRESHOLD} or "
+               f"the counting with {command_refs.CALCULATION_METHOD} (every command is in {command_refs.HELP})\n\n"
                "✨ **Want to only track specific emojis?**\n"
-               "   Tick **Only count whitelisted emojis** in the form, then add them with "
-               f"{command_refs.WHITELIST_EMOJI}\n\n"
+               "   Tick **Only count whitelisted emojis** in the form or use "
+               f"{command_refs.CUSTOM_EMOJI_CHECK_LOGIC}, then add them with {command_refs.WHITELIST_EMOJI}\n\n"
                "🛡️ **Note on channel permissions:**\n"
                "   If most of your channels are view-blocked behind a certain role, the bot will not be able to see "
                "messages from these channels unless given that role.\n\n"
@@ -230,7 +229,8 @@ HOF_WELCOME = ("🎉 **Welcome to the Hall of Fame!** 🎉\n"
 HOF_CHANNEL_MOVED_ANNOUNCEMENT = ("🏆 **This is now the Hall of Fame channel!** 🏆\n"
                                   "{user} moved the Hall of Fame here. Messages that reach **{threshold}** reactions "
                                   "will be reposted in this channel from now on.\n"
-                                  "Change the threshold or any other setting with {config_command}.\n"
+                                  "Change the threshold with {threshold_command}, or it and every other setting "
+                                  "with {config_command}.\n"
                                   f"{WHY_HINT}")
 HOF_CHANNEL_UNCHANGED ="ℹ️ {channel} is already the Hall of Fame channel."
 HOF_CHANNEL_MISSING_PERMISSIONS = ("Could not use {channel} as the Hall of Fame channel. The bot is missing these "

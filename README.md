@@ -82,8 +82,8 @@ and adds the recognition on top.
    later does not work, so accept them up front.
 2. It creates a `#hall-of-fame` channel and picks a starting reaction threshold from your member count.
 3. React to messages as normal. Anything that passes the threshold is reposted.
-4. Change the threshold, the channel and every other setting with `/config` and its **Change settings**
-   button.
+4. Change the threshold, the channel and every other setting at once with `/config` and its **Change
+   settings** button, or one at a time with its own command, such as `/set_reaction_threshold`.
 
 Nothing showing up? The bot can only see channels it has access to, so if most channels are behind a
 role, give the bot that role. `/troubleshoot` checks this and everything else that can stop a post.
@@ -106,31 +106,28 @@ under `/invite`) to use `/user_profile`, `/my_data`, `/help`, `/invite`, `/vote`
 | `/set_hall_of_fame_channel` | The channel the bot posts to. It checks its own permissions there and tells you what is missing, and sets the bot up if it never was. |
 | `/troubleshoot` | Checks everything that can stop messages reaching the board, such as permissions, channels the bot cannot read, the whitelist and the daily post limit, and says how to fix it. **Change settings** under the answer opens the form. |
 
-What the settings form changes:
+Change any of these all at once in the **Change settings** form, or one at a time with its own command:
 
-| Setting | What it does |
-|:---|:---|
-| Board channel | The channel the bot posts to. |
-| Reaction threshold | How many reactions a message needs, 1 to 1000. |
-| Oldest message that can qualify | How old a message can be and still qualify, 1 to 3650 days. |
-| How reactions are counted | See [How reactions are counted](#how-reactions-are-counted). |
-| Count the author's own reaction | Whether reacting to your own message counts. |
-| Only messages with an image or video | Only feature messages with an image or a video. |
-| Hide posts that drop below the threshold | Hide a post if it drops back under the threshold, and bring it back if it climbs again. |
-| Leave out messages from other bots | Whether messages from other bots can be featured. |
-| Allow chat in the board channel | Off by default, so chat there is removed, which needs **Manage Messages**. |
-| Count toward members' totals across servers | On by default, and the server is never named. |
-| Only count whitelisted emojis | Count only the emojis on the whitelist, see below. |
+| Setting in the form | Its own command | What it does |
+|:---|:---|:---|
+| Board channel | `/set_hall_of_fame_channel` | The channel the bot posts to. |
+| Reaction threshold | `/set_reaction_threshold` | How many reactions a message needs, 1 to 1000. |
+| Oldest message that can qualify | `/set_post_due_date` | How old a message can be and still qualify, 1 to 3650 days. |
+| How reactions are counted | `/calculation_method` | See [How reactions are counted](#how-reactions-are-counted). |
+| Count the author's own reaction | `/include_authors_reaction` | Whether reacting to your own message counts. |
+| Only messages with an image or video | `/require_image_or_video` | Only feature messages with an image or a video. |
+| Hide posts that drop below the threshold | `/hide_hof_post_below_threshold` | Hide a post if it drops back under the threshold, and bring it back if it climbs again. |
+| Leave out messages from other bots | `/ignore_bot_messages` | Whether messages from other bots can be featured. |
+| Allow chat in the board channel | `/allow_messages_in_hof_channel` | Off by default, so chat there is removed, which needs **Manage Messages**. |
+| Count toward members' totals across servers | `/count_in_global_profiles` | On by default, and the server is never named. |
+| Only count whitelisted emojis | `/custom_emoji_check_logic` | Count only the emojis on the whitelist, see below. |
 
-The single-setting commands (`/set_reaction_threshold`, `/calculation_method`, `/set_post_due_date`,
-`/include_authors_reaction`, `/require_image_or_video`, `/hide_hof_post_below_threshold`,
-`/ignore_bot_messages`, `/allow_messages_in_hof_channel`, `/count_in_global_profiles`,
-`/custom_emoji_check_logic`) and `/get_server_config` still work in this version, but are being retired in
-favour of `/config`.
+`/get_server_config` still works and shows the same as `/config`.
 
 ### Emoji whitelist
 
-Every emoji counts until you tick **Only count whitelisted emojis** in the settings form. The whitelist
+Every emoji counts until you tick **Only count whitelisted emojis** in the settings form, or turn it on
+with `/custom_emoji_check_logic`. The whitelist
 holds up to 100 emojis, and while it is empty every emoji still counts. Custom emojis are matched by ID, so
 renaming one does not matter.
 
@@ -177,7 +174,7 @@ Replies about your own data, errors and checks like `/troubleshoot` are only sho
 
 ### How many reactions does a message need?
 
-Whatever you set in `/config`. When the bot joins it picks a starting value from your
+Whatever you set with `/set_reaction_threshold` or in `/config`. When the bot joins it picks a starting value from your
 member count, between 1 and 7. It is not recalculated as the server grows, so adjust it yourself.
 
 ### What does a post include?
@@ -185,7 +182,7 @@ member count, between 1 and 7. It is not recalculated as the server grows, so ad
 Up to ten images and videos, which play in place, plus stickers, link previews and links to other files.
 Spoilers stay covered, a reply quotes the message it answers, and forwards and polls show their content. The post lists the eight most used emojis with their counts, and mentions do not
 ping anyone again. Counts update live, and a post that drops below the threshold is hidden until it climbs
-back, unless **Hide posts that drop below the threshold** is off in `/config`. Posts made before version 3.0 keep their old layout.
+back, unless `/hide_hof_post_below_threshold` (or the same rule in `/config`) is off. Posts made before version 3.0 keep their old layout.
 
 ### Why isn't a message on the board?
 

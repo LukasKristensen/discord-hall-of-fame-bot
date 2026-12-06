@@ -247,8 +247,8 @@ def build_help_embed() -> discord.Embed:
         title="📖 Hall of Fame Commands",
         description=f"React to a message, and once it passes the threshold it is reposted to the hall "
                     f"of fame channel. To get started, someone with the Manage Server permission picks a "
-                    f"channel with {command_refs.SET_HALL_OF_FAME_CHANNEL}, then sets the threshold and the "
-                    f"rest in {command_refs.CONFIG}.",
+                    f"channel with {command_refs.SET_HALL_OF_FAME_CHANNEL}, then changes the rest all at once "
+                    f"in {command_refs.CONFIG}, or one at a time with the commands below.",
         color=discord.Color.gold()
     )
 
@@ -268,18 +268,36 @@ def build_help_embed() -> discord.Embed:
         inline=False)
 
     embed.add_field(
-        name="⚙️ Settings · Manage Server",
-        value=f"{command_refs.CONFIG} every setting, and **{messages.SETTINGS_BUTTON}** to change them in one "
-              f"form: channel, threshold, counting method, post age, and which messages qualify\n"
-              f"{command_refs.SET_HALL_OF_FAME_CHANNEL} pick the board channel, which also sets the bot up\n"
+        name="⚙️ Board · Manage Server",
+        value=f"{command_refs.CONFIG} every setting, and **{messages.SETTINGS_BUTTON}** to change them all in "
+              f"one form\n"
+              f"{command_refs.SET_HALL_OF_FAME_CHANNEL} the channel posts go to, which also sets the bot up\n"
+              f"{command_refs.SET_REACTION_THRESHOLD} reactions needed\n"
+              f"{command_refs.CALCULATION_METHOD} how reactions are counted\n"
               f"{command_refs.TROUBLESHOOT} health check: find what stops posts, and how to fix it",
         inline=False)
 
     embed.add_field(
+        name="🎯 What qualifies · Manage Server",
+        value=f"{command_refs.SET_POST_DUE_DATE} how old a post can be\n"
+              f"{command_refs.INCLUDE_AUTHORS_REACTION} count the author's own reaction\n"
+              f"{command_refs.IGNORE_BOT_MESSAGES} skip messages from bots\n"
+              f"{command_refs.REQUIRE_IMAGE_OR_VIDEO} only posts with an image or video",
+        inline=False)
+
+    embed.add_field(
+        name="📋 Board behaviour · Manage Server",
+        value=f"{command_refs.ALLOW_MESSAGES_IN_HOF_CHANNEL} let members chat in the board channel\n"
+              f"{command_refs.HIDE_HOF_POST_BELOW_THRESHOLD} hide posts that drop below the threshold\n"
+              f"{command_refs.COUNT_IN_GLOBAL_PROFILES} count posts here toward totals across servers",
+        inline=False)
+
+    embed.add_field(
         name="😀 Emoji whitelist · Manage Server",
-        value=f"Turn it on in {command_refs.CONFIG}, then manage the list with "
+        value=f"{command_refs.CUSTOM_EMOJI_CHECK_LOGIC} count every emoji or only whitelisted ones, also in "
+              f"{command_refs.CONFIG}\n"
               f"{command_refs.WHITELIST_EMOJI} · {command_refs.UNWHITELIST_EMOJI} · "
-              f"{command_refs.CLEAR_WHITELIST}",
+              f"{command_refs.CLEAR_WHITELIST} manage the list",
         inline=False)
 
     embed.add_field(
@@ -329,7 +347,7 @@ async def set_reaction_threshold(interaction: discord.Interaction, reaction_thre
         + messages.REACTION_THRESHOLD_NOTE.format(threshold=reaction_threshold,
                                                   plural="" if reaction_threshold == 1 else "s",
                                                   method=method_label)
-        + "\n" + messages.SETTING_MOVED_NOTE)
+        + f" Change how reactions are counted with {command_refs.CALCULATION_METHOD}.")
 
 
 async def user_server_profile(interaction, user, user_stats, connection, month_emoji: str, all_time_emoji: str,
@@ -1121,7 +1139,8 @@ def build_bot_info_embed(guild, bot_user, server_config) -> discord.Embed:
         embed.add_field(
             name="Not set up in this server yet",
             value=f"Point the bot at a channel with {command_refs.SET_HALL_OF_FAME_CHANNEL}, then "
-                  f"pick how many reactions a message needs in {command_refs.CONFIG}. "
+                  f"pick how many reactions a message needs with {command_refs.SET_REACTION_THRESHOLD} or in "
+                  f"{command_refs.CONFIG}. "
                   f"Both need the Manage Server permission.",
             inline=False)
 
@@ -1237,13 +1256,15 @@ def build_server_config_embed(guild, server_config) -> discord.Embed:
     else:
         embed.add_field(
             name="😀 Emoji whitelist · off",
-            value=f"Every emoji counts. Restrict it with **{messages.SETTINGS_BUTTON}** below",
+            value=f"Every emoji counts. Restrict it with **{messages.SETTINGS_BUTTON}** below or "
+                  f"{command_refs.CUSTOM_EMOJI_CHECK_LOGIC}",
             inline=False)
 
     # Discord rejects an empty field name, so a zero-width space keeps the spacer without a heading
     embed.add_field(
         name="​",
-        value=f"Change them with **{messages.SETTINGS_BUTTON}** below · {command_refs.HELP}\n"
+        value=f"Change them all at once with **{messages.SETTINGS_BUTTON}** below, or each with its own "
+              f"command · {command_refs.HELP}\n"
               f"{messages.CONFIG_TROUBLESHOOT_HINT}",
         inline=False)
     embed.set_footer(text=f"Hall of Fame {version.VERSION}")

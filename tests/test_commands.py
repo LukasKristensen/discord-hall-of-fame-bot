@@ -107,26 +107,18 @@ class GetHelpTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIn(command, listed)
 
     async def test_lists_every_setting_command(self):
+        """Both ways to change a setting: the /config form and each setting's own command."""
         embed = commands.build_help_embed()
 
         listed = embed.description + " ".join(field.value for field in embed.fields)
         self.assertIn(command_refs.CONFIG, listed)
-        for command in ("set_hall_of_fame_channel", "troubleshoot", "whitelist_emoji", "unwhitelist_emoji",
-                        "clear_whitelist", "feedback"):
+        for command in ("set_hall_of_fame_channel", "set_reaction_threshold", "calculation_method",
+                        "set_post_due_date", "include_authors_reaction", "ignore_bot_messages",
+                        "require_image_or_video", "allow_messages_in_hof_channel", "hide_hof_post_below_threshold",
+                        "count_in_global_profiles", "custom_emoji_check_logic", "troubleshoot", "whitelist_emoji",
+                        "unwhitelist_emoji", "clear_whitelist", "feedback"):
             with self.subTest(command=command):
                 self.assertIn(f"</{command}:", listed)
-
-    async def test_leaves_out_the_commands_being_retired(self):
-        """New admins learn /config, not the single-setting commands that are going away."""
-        embed = commands.build_help_embed()
-
-        listed = embed.description + " ".join(field.value for field in embed.fields)
-        for command in ("set_reaction_threshold", "calculation_method", "get_server_config", "set_post_due_date",
-                        "include_authors_reaction", "ignore_bot_messages", "require_image_or_video",
-                        "allow_messages_in_hof_channel", "hide_hof_post_below_threshold",
-                        "count_in_global_profiles", "custom_emoji_check_logic"):
-            with self.subTest(command=command):
-                self.assertNotIn(f"</{command}:", listed)
 
     async def test_fits_within_discords_embed_limits(self):
         embed = commands.build_help_embed()
@@ -287,6 +279,19 @@ class BuildServerConfigEmbedTests(unittest.TestCase):
         self.assertIsNotNone(field_named(embed, "whitelist · off"))
         self.assertNotIn("😂", field_named(embed, "whitelist").value)
 
+    def test_offers_both_the_form_and_the_command_to_turn_the_whitelist_on(self):
+        embed = commands.build_server_config_embed(FakeGuild(), server_config())
+        value = field_named(embed, "whitelist · off").value
+
+        self.assertIn(messages.SETTINGS_BUTTON, value)
+        self.assertIn(command_refs.CUSTOM_EMOJI_CHECK_LOGIC, value)
+
+    def test_says_each_setting_also_has_its_own_command(self):
+        last = commands.build_server_config_embed(FakeGuild(), server_config()).fields[-1].value
+
+        self.assertIn(messages.SETTINGS_BUTTON, last)
+        self.assertIn("each with its own command", last)
+
     def test_lists_the_whitelisted_emojis_when_the_whitelist_is_on(self):
         embed = commands.build_server_config_embed(
             FakeGuild(), server_config(custom_emoji_check_logic=True, whitelisted_emojis=["😂", "🔥"]))
@@ -329,6 +334,15 @@ class SetReactionThresholdTests(unittest.IsolatedAsyncioTestCase):
                                                   types.SimpleNamespace(reaction_threshold=5))
 
         self.assertIn("7 reactions, counted as: total reactions", interaction.response.messages[0])
+
+    async def test_points_to_the_counting_command_and_not_a_retirement(self):
+        interaction = FakeInteraction()
+        with mock.patch.object(server_config_repo, "update_server_config_param"):
+            await commands.set_reaction_threshold(interaction, 7, object(), "total reactions",
+                                                  types.SimpleNamespace(reaction_threshold=5))
+
+        self.assertIn(command_refs.CALCULATION_METHOD, interaction.response.messages[0])
+        self.assertNotIn("retired", interaction.response.messages[0])
 
     async def test_does_not_pluralise_a_single_reaction(self):
         interaction = FakeInteraction()

@@ -237,8 +237,8 @@ async def update_setting(interaction: discord.Interaction, parameter: str, value
                          shown_value: str = None, note: str = "", extras: dict = None) -> bool:
     """
     Store a server setting and confirm it, or say so when it already had that value instead of
-    writing it again. Only the single-setting commands use it, and they are being retired in favour of
-    /config, so every answer ends with where the setting went
+    writing it again. The single-setting commands use it, and stay alongside the /config form, which
+    saves every change it gets in one write instead
     :param interaction: The command being answered
     :param parameter: The configuration column, also the attribute on the server class
     :param value: The new value
@@ -260,8 +260,7 @@ async def update_setting(interaction: discord.Interaction, parameter: str, value
     if getattr(server_class, parameter, None) == value:
         # noinspection PyUnresolvedReferences
         await interaction.response.send_message(
-            messages.SETTING_UNCHANGED.format(label=label, value=shown_value) + "\n" + messages.SETTING_MOVED_NOTE,
-            ephemeral=True, **attached)
+            messages.SETTING_UNCHANGED.format(label=label, value=shown_value), ephemeral=True, **attached)
         return False
 
     async with get_db_connection(connection_pool) as connection:
@@ -271,7 +270,6 @@ async def update_setting(interaction: discord.Interaction, parameter: str, value
     content = messages.SETTING_CHANGED.format(label=label, value=shown_value)
     if note:
         content += f"\n{note}"
-    content += "\n" + messages.SETTING_MOVED_NOTE
     # noinspection PyUnresolvedReferences
     await interaction.response.send_message(content, **attached)
     return True
@@ -677,8 +675,7 @@ async def configure_bot(interaction: discord.Interaction,
     if server_class.reaction_threshold == reaction_threshold:
         # noinspection PyUnresolvedReferences
         await interaction.response.send_message(messages.SETTING_UNCHANGED.format(
-            label="The reaction threshold", value=reaction_threshold) + "\n" + messages.SETTING_MOVED_NOTE,
-            ephemeral=True)
+            label="The reaction threshold", value=reaction_threshold), ephemeral=True)
         return
 
     method = commands.calculation_method_labels.get(server_class.reaction_count_calculation_method,
@@ -1084,7 +1081,7 @@ async def save_settings(interaction: discord.Interaction, chosen: dict, errors: 
         try:
             await channel.send(messages.HOF_CHANNEL_MOVED_ANNOUNCEMENT.format(
                 user=interaction.user.mention, threshold=server_class.reaction_threshold,
-                config_command=command_refs.CONFIG),
+                threshold_command=command_refs.SET_REACTION_THRESHOLD, config_command=command_refs.CONFIG),
                 allowed_mentions=discord.AllowedMentions.none())
         except discord.HTTPException as e:
             # The board has moved either way, so the admin still hears that it worked
@@ -1794,7 +1791,7 @@ async def set_hall_of_fame_channel(interaction: discord.Interaction, channel: di
     try:
         await channel.send(messages.HOF_CHANNEL_MOVED_ANNOUNCEMENT.format(
             user=interaction.user.mention, threshold=server_class.reaction_threshold,
-            config_command=command_refs.CONFIG),
+            threshold_command=command_refs.SET_REACTION_THRESHOLD, config_command=command_refs.CONFIG),
             allowed_mentions=discord.AllowedMentions.none())
     except discord.HTTPException as e:
         # The board has moved either way, so the member still hears that it worked

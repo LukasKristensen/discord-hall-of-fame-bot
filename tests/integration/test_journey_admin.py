@@ -167,8 +167,8 @@ class SettingCommandTests(JourneyTestCase):
                 again = self.command(ADMIN)
                 await command.callback(again, option)
                 self.assertIn("nothing changed", again.last.content)
-                # Every answer says where the setting went before the command is removed
-                self.assertIn(messages.SETTING_MOVED_NOTE, again.last.content)
+                # The command stays alongside /config, so its answer does not send the admin elsewhere
+                self.assertNotIn("retired", again.last.content)
                 self.assertTrue(again.last.ephemeral)
         self.assert_no_errors_logged()
 
