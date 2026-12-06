@@ -103,6 +103,84 @@ class WrappedGenerationTests(WrappedTestCase):
         self.assertEqual({str(BOB.id): 1}, self.wrapped(FIRST, ALICE.id)["fan_of_users"])
         self.assertEqual({str(ALICE.id): 1}, self.wrapped(FIRST, BOB.id)["users_fans"])
 
+    async def test_counts_each_reaction_given_once(self):
+        """Bob gave one emoji on each of Alice's two posts. It counted four, one more per post."""
+        await self.generate(FIRST)
+
+        self.assertEqual(2, self.wrapped(FIRST, BOB.id)["reaction_count"])
+        self.assertEqual(1, self.wrapped(FIRST, ALICE.id)["reaction_count"])
+
+    async def test_says_how_many_of_the_years_posts_it_counted(self):
+        """The script posts a server's Wrapped only when this is above 0."""
+        with mock.patch("builtins.print"):
+            self.assertEqual(3, await hof_wrapped.main(FIRST, self.bot, 3, self.connection))
+
+    async def test_a_server_with_posts_only_from_earlier_years_counts_none(self):
+        """It was posted a server Wrapped in December, because it had posts at all."""
+        self.feature(self.second_channel, 11, DAVE, {"🔥": [ALICE.id]}, created_at=YEAR_BEFORE)
+        self.execute("DELETE FROM hall_of_fame_message WHERE message_id = 10")
+
+        with mock.patch("builtins.print"):
+            self.assertEqual(0, await hof_wrapped.main(SECOND, self.bot, 3, self.connection))
+
+    async def test_a_year_without_posts_saves_no_wrapped(self):
+        """Every member ever featured was saved without a post, so /server_hof_wrapped found a Wrapped for it."""
+        self.feature(self.second_channel, 11, DAVE, {"🔥": [ALICE.id]}, created_at=YEAR_BEFORE)
+        self.execute("DELETE FROM hall_of_fame_message WHERE message_id = 10")
+
+        await self.generate(SECOND)
+
+        self.assertEqual([], self.rows("SELECT user_id FROM hof_wrapped WHERE guild_id = %s", (SECOND,)))
+        self.assertFalse(hof_wrapped_repo.check_if_guild_wrapped_data_exists(self.connection, SECOND,
+                                                                             version.WRAPPED_YEAR))
+
+    async def test_a_server_whose_posts_could_not_be_read_is_tried_again(self):
+        """An outage looked like an empty year, and the server was marked done and never made."""
+        async def outage(_message_id):
+            raise ConnectionError("Discord could not be reached")
+
+        with mock.patch.object(self.second_channel, "fetch_message", outage), \
+                self.assertRaises(hof_wrapped.WrappedIncomplete):
+            await self.generate(SECOND)
+
+        self.assertEqual([], self.rows("SELECT user_id FROM hof_wrapped WHERE guild_id = %s", (SECOND,)))
+
+    async def test_one_post_that_could_not_be_read_saves_nothing(self):
+        """Alice would have been saved with one post of two, and Bob as the fan of one."""
+        fetch = self.first_channel.fetch_message
+
+        async def one_fails(message_id):
+            if message_id == 2:
+                raise ConnectionError("Discord could not be reached")
+            return await fetch(message_id)
+
+        with mock.patch.object(self.first_channel, "fetch_message", one_fails), \
+                self.assertRaises(hof_wrapped.WrappedIncomplete):
+            await self.generate(FIRST)
+
+        self.assertEqual([], self.rows("SELECT user_id FROM hof_wrapped WHERE guild_id = %s", (FIRST,)))
+
+    async def test_a_server_whose_posts_were_deleted_is_done(self):
+        """A later run would not find them either, so it is an empty year."""
+        del self.second_channel.messages[10]
+
+        with mock.patch("builtins.print"):
+            self.assertEqual(0, await hof_wrapped.main(SECOND, self.bot, 3, self.connection))
+
+    async def test_the_earlier_years_posts_are_not_fetched(self):
+        """Each would be fetched from Discord only to be dropped for its year."""
+        fetched = []
+        fetch = self.first_channel.fetch_message
+
+        async def record(message_id):
+            fetched.append(message_id)
+            return await fetch(message_id)
+
+        with mock.patch.object(self.first_channel, "fetch_message", record):
+            await self.generate(FIRST)
+
+        self.assertEqual([1, 2, 3], sorted(fetched))
+
     async def test_records_the_channels_posts_came_from(self):
         await self.generate(FIRST)
 
@@ -400,6 +478,39 @@ class WrappedRacesTests(WrappedTestCase):
         self.assertIsNone(self.wrapped(FIRST, BOB.id))
         self.assertNotIn(str(BOB.id), self.wrapped(FIRST, ALICE.id)["users_fans"])
 
+    async def main_with(self, guild_id, after_reading) -> int:
+        read_posts = hof_wrapped.process_hof_messages_from_db
+
+        async def read_then(guild, connection):
+            result = await read_posts(guild, connection)
+            after_reading()
+            return result
+
+        with mock.patch.object(hof_wrapped, "process_hof_messages_from_db", read_then), \
+                mock.patch("builtins.print"):
+            return await hof_wrapped.main(guild_id, self.bot, 3, self.connection)
+
+    async def test_says_only_the_posts_saved_after_a_member_opts_out(self):
+        """Alice's two posts were counted when read, so the server's Wrapped was announced with three."""
+        posts = await self.main_with(FIRST, lambda: opt_out_repo.set_opted_out(self.connection, ALICE.id, True))
+
+        self.assertEqual(1, posts)
+
+    async def test_a_server_whose_only_poster_opts_out_is_not_announced(self):
+        posts = await self.main_with(SECOND, lambda: opt_out_repo.set_opted_out(self.connection, DAVE.id, True))
+
+        self.assertEqual(0, posts)
+        self.assertEqual([], self.rows("SELECT user_id FROM hof_wrapped WHERE guild_id = %s", (SECOND,)))
+
+    async def test_a_server_whose_only_poster_opts_out_afterwards_has_no_wrapped_to_show(self):
+        """Dave's row is kept, but /server_hof_wrapped leaves him out, so it showed an empty recap."""
+        await self.generate(SECOND)
+        opt_out_repo.set_opted_out(self.connection, DAVE.id, True)
+
+        self.assertIsNotNone(self.wrapped(SECOND, DAVE.id))
+        self.assertFalse(hof_wrapped_repo.check_if_guild_wrapped_data_exists(self.connection, SECOND,
+                                                                             version.WRAPPED_YEAR))
+
 
 @skip_without_database
 class FanListsLockTests(DatabaseTestCase):
@@ -453,6 +564,58 @@ class FanListsLockTests(DatabaseTestCase):
         self.connection.commit()
 
         self.assertEqual({}, self.fan_list())
+
+@skip_without_database
+class LadderNeighbourTests(DatabaseTestCase):
+    """The card's ranks ladder picks the members ranked next to the member, as Wrapped stored the ranks."""
+
+    def save(self, user_id, posts, rank, user_ranks=None):
+        hof_wrapped_repo.insert_hof_wrapped(
+            self.connection, guild_id=FIRST, user_id=user_id, year=version.WRAPPED_YEAR, reaction_count=0,
+            hof_message_posts=posts, most_used_channels="{}", most_used_emojis="{}",
+            most_reacted_post_message_id=None, most_reacted_post_channel_id=None,
+            most_reacted_post_reaction_count=0, fan_of_users="{}", users_fans="{}",
+            user_ranks=user_ranks or json.dumps({"hallOfFameMessagePosts": rank, "usersFans": 1}))
+
+    def neighbours(self, rank):
+        return (hof_wrapped_repo.find_member_ahead(self.connection, FIRST, version.WRAPPED_YEAR, rank),
+                hof_wrapped_repo.find_member_behind(self.connection, FIRST, version.WRAPPED_YEAR, rank))
+
+    def test_a_member_level_on_posts_is_still_the_next_rung(self):
+        """Ranked 2 and 3 with 6 posts each: a strictly-more query skipped from #3 straight to #1."""
+        self.save(ALICE.id, 9, 1)
+        self.save(BOB.id, 6, 2)
+        self.save(CAROL.id, 6, 3)
+        self.save(DAVE.id, 4, 4)
+
+        self.assertEqual(((BOB.id, 6, 2), (DAVE.id, 4, 4)), self.neighbours(3))
+        self.assertEqual(((ALICE.id, 9, 1), (CAROL.id, 6, 3)), self.neighbours(2))
+
+    def test_the_top_and_the_last_member_with_a_post(self):
+        self.save(ALICE.id, 9, 1)
+        self.save(BOB.id, 6, 2)
+        self.save(CAROL.id, 0, 3)
+
+        self.assertEqual((None, (BOB.id, 6, 2)), self.neighbours(1))
+        self.assertEqual(((ALICE.id, 9, 1), None), self.neighbours(2))
+
+    def test_skips_a_member_who_asked_not_to_be_featured(self):
+        self.save(ALICE.id, 9, 1)
+        self.save(BOB.id, 6, 2)
+        self.save(CAROL.id, 4, 3)
+        self.save(DAVE.id, 2, 4)
+        opt_out_repo.set_opted_out(self.connection, BOB.id, True)
+        opt_out_repo.set_opted_out(self.connection, DAVE.id, True)
+
+        self.assertEqual(((ALICE.id, 9, 1), None), self.neighbours(3))
+
+    def test_ranks_stored_in_another_shape_are_passed_over(self):
+        self.save(ALICE.id, 9, None, user_ranks="1")
+        self.save(BOB.id, 6, None, user_ranks="{}")
+        self.save(CAROL.id, 4, 3)
+
+        self.assertEqual((None, None), self.neighbours(3))
+
 
 if __name__ == "__main__":
     unittest.main()

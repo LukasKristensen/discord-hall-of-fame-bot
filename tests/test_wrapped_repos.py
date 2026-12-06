@@ -94,6 +94,59 @@ class GetAllHofWrappedForGuildTests(unittest.TestCase):
         self.assertEqual([(200, 2025)], connection.parameters)
 
 
+class WalkComparisonTests(unittest.TestCase):
+    """What the Walk of Fame card compares a member with: the board's total and the member just ahead."""
+
+    def test_counts_every_post_in_the_years_wrapped(self):
+        connection = FakeConnection(row=(412,))
+
+        self.assertEqual(412, hof_wrapped_repo.count_wrapped_posts(connection, 200, 2026))
+        self.assertEqual([(200, 2026)], connection.parameters)
+
+    def test_the_board_leaves_out_members_who_asked_not_to_be_featured(self):
+        connection = FakeConnection(row=(0,))
+        hof_wrapped_repo.count_wrapped_posts(connection, 200, 2026)
+
+        self.assertIn("opted_out_member", connection.queries[0])
+
+    def test_names_the_member_ranked_just_ahead(self):
+        """By stored rank, so a member level on posts is still the next rung up"""
+        connection = FakeConnection(row=(55, 9, 1))
+
+        self.assertEqual((55, 9, 1), hof_wrapped_repo.find_member_ahead(connection, 200, 2026, 2))
+        self.assertEqual([(200, 2026, 2)], connection.parameters)
+        query = " ".join(connection.queries[0].split())
+        self.assertIn("WHERE rank < %s ORDER BY rank DESC LIMIT 1", query)
+
+    def test_names_the_member_ranked_just_behind_with_a_post(self):
+        connection = FakeConnection(row=(56, 4, 3))
+
+        self.assertEqual((56, 4, 3), hof_wrapped_repo.find_member_behind(connection, 200, 2026, 2))
+        self.assertEqual([(200, 2026, 2)], connection.parameters)
+        query = " ".join(connection.queries[0].split())
+        self.assertIn("hof_message_posts > 0", query)
+        self.assertIn("WHERE rank > %s ORDER BY rank ASC LIMIT 1", query)
+
+    def test_reads_only_ranks_stored_as_an_object(self):
+        """Anything else is passed over rather than failing the cast for the whole card"""
+        connection = FakeConnection(row=None)
+        hof_wrapped_repo.find_member_ahead(connection, 200, 2026, 2)
+
+        self.assertIn("CASE WHEN user_ranks LIKE '{%%'", connection.queries[0])
+
+    def test_nobody_is_ahead_of_the_top_member_or_behind_the_last(self):
+        self.assertIsNone(hof_wrapped_repo.find_member_ahead(FakeConnection(row=None), 200, 2026, 40))
+        self.assertIsNone(hof_wrapped_repo.find_member_behind(FakeConnection(row=None), 200, 2026, 1))
+
+    def test_never_names_a_member_who_asked_not_to_be_featured(self):
+        for find in (hof_wrapped_repo.find_member_ahead, hof_wrapped_repo.find_member_behind):
+            with self.subTest(find=find.__name__):
+                connection = FakeConnection(row=None)
+                find(connection, 200, 2026, 6)
+
+                self.assertIn("NOT EXISTS (SELECT 1 FROM opted_out_member", connection.queries[0])
+
+
 class CheckIfGuildWrappedDataExistsTests(unittest.TestCase):
     def test_confirms_a_year_that_has_been_generated(self):
         connection = FakeConnection(row=(1,))
@@ -108,6 +161,20 @@ class CheckIfGuildWrappedDataExistsTests(unittest.TestCase):
         hof_wrapped_repo.check_if_guild_wrapped_data_exists(connection, 200, 2025)
 
         self.assertEqual([(200, 2025)], connection.parameters)
+
+    def test_needs_a_member_with_a_post(self):
+        """Rows of members who only reacted would otherwise make a year without posts look generated"""
+        connection = FakeConnection(row=None)
+        hof_wrapped_repo.check_if_guild_wrapped_data_exists(connection, 200, 2025)
+
+        self.assertIn("hof_message_posts > 0", connection.queries[0])
+
+    def test_leaves_out_members_who_asked_not_to_be_featured(self):
+        """The server's Wrapped leaves them out, so a server with only them would show an empty recap"""
+        connection = FakeConnection(row=None)
+        hof_wrapped_repo.check_if_guild_wrapped_data_exists(connection, 200, 2025)
+
+        self.assertIn("NOT EXISTS (SELECT 1 FROM opted_out_member", connection.queries[0])
 
 
 class InsertHofWrappedTests(unittest.TestCase):

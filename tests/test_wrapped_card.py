@@ -161,63 +161,420 @@ class TitleTests(unittest.TestCase):
         self.assertEqual("The Rising Star", self.title(messages_sent=None))
 
 
-class WrappedCardTests(unittest.TestCase):
-    def card(self, **overrides):
-        return wrapped_card.wrapped_view(summary(**overrides), "Mia", "https://cdn.example/a.png", None)
+def board_post(day: datetime.datetime, minutes_to_board=None, reactions=5, sequence=0) -> dict:
+    """A stored board post written at that moment, featured that many minutes later"""
+    featured = None
+    if minutes_to_board is not None:
+        featured = (day + datetime.timedelta(minutes=minutes_to_board)).replace(tzinfo=None)
+    return {"message_id": written_on(day, sequence), "channel_id": 100, "reaction_count": reactions,
+            "featured_at": featured}
 
-    def test_shows_the_title_rank_and_fame_rate_against_the_server(self):
+
+def at(month, day, hour=20, year=YEAR):
+    return datetime.datetime(year, month, day, hour, tzinfo=datetime.timezone.utc)
+
+
+# Mia's posts: her first, the star laid in 2024, and three days running in March of the Wrapped's year
+WALK_POSTS = [board_post(at(1, 4, year=2024), 30), board_post(at(3, 6), 47, reactions=41),
+              board_post(at(3, 7), 10), board_post(at(3, 8), 120)]
+BEST_POST_ID = WALK_POSTS[1]["message_id"]
+
+
+def walk(**overrides):
+    values = {"posts": list(WALK_POSTS), "last_year_posts": 4, "last_year_rank": 7, "board_posts": 100,
+              "rival": (55, 9, 1), "behind": (56, 4, 3)}
+    values.update(overrides)
+    return wrapped_card.Walk(**values)
+
+
+def timestamp(moment: datetime.datetime, style: str) -> str:
+    return f"<t:{int(moment.timestamp())}:{style}>"
+
+
+class WalkCardTests(unittest.TestCase):
+    """The card as a star on the Hall of Fame walk, drawn in Discord's own markdown."""
+
+    def card(self, walk_value=None, avatar="https://cdn.example/a.png", best_post=None, **overrides):
+        overrides.setdefault("most_reacted_post_message_id", BEST_POST_ID)
+        return wrapped_card.wrapped_view(summary(**overrides), "Mia", avatar, best_post, walk_value)
+
+    def test_sets_the_name_in_the_star_with_the_rank_on_the_walk(self):
+        text = texts(self.card(walk()))
+
+        self.assertIn(messages.WRAPPED_WALK_KICKER_RANKED.format(rank=2, members=9, year=YEAR), text)
+        self.assertIn(f"# {wrapped_card.STAR} Mia", text)
+
+    def test_says_when_the_star_was_laid_in_each_readers_own_calendar(self):
+        text = texts(self.card(walk()))
+
+        self.assertIn(f"star laid {timestamp(at(1, 4, year=2024), 'D')} · third year on the walk", text)
+
+    def test_a_first_year_on_the_walk(self):
+        text = texts(self.card(walk(posts=WALK_POSTS[1:])))
+
+        self.assertIn(f"star laid {timestamp(at(3, 6), 'D')} · first year on the walk", text)
+
+    def test_without_a_walk_the_card_still_has_the_wrapped(self):
+        """Before main lends a database connection, or for a card made without one"""
         text = texts(self.card())
 
-        self.assertIn("## Mia", text)
-        self.assertIn(messages.WRAPPED_PLAQUE_RANK.format(rank=2, members=9), text)
-        self.assertIn("1 in 200", text)
-        self.assertIn("1 in 1,200", text)
-        self.assertIn(f"<@{FAN_ID}>", text)
+        self.assertIn(f"# {wrapped_card.STAR} Mia", text)
+        self.assertNotIn("star laid", text)
+        self.assertIn(messages.WRAPPED_WALK_FANS, text)
+        self.assertIn("`6` posts  `30` received  `12` given", text)
+        self.assertNotIn(messages.WRAPPED_WALK_LIGHTS, text)
+
+    def test_an_unranked_member_has_no_star_number(self):
+        text = texts(self.card(walk(), user_ranks=json.dumps({})))
+
+        self.assertIn(messages.WRAPPED_WALK_KICKER.format(year=YEAR), text)
+
+    def test_escapes_a_name_that_looks_like_formatting(self):
+        view = wrapped_card.wrapped_view(summary(), "*Mia*", None, None, walk())
+
+        self.assertIn(f"# {wrapped_card.STAR} \\*Mia\\*", texts(view))
+
+    def test_the_fame_rate_against_the_servers(self):
+        """1 in 200 against the server's 1 in 1,200: six times as often, so the server's bar is a sixth as long"""
+        text = texts(self.card(walk()))
+
+        self.assertIn("## 1 in 200\n-# of Mia's 1,200 messages reached the board\n"
+                      "`▰▰▰▰▰▰▰▰▰▰` **1 in 200** Mia\n"
+                      "`▰▰▱▱▱▱▱▱▱▱` 1 in 1,200 server\n"
+                      "-# 6 times the server's rate", text)
+
+    def test_a_rate_close_to_the_servers_says_no_times(self):
+        text = texts(self.card(walk(), messages_sent=6000))
+
+        self.assertIn("1 in 1,000", text)
+        self.assertNotIn("times the server's rate", text)
+
+    def test_without_a_count_the_rate_is_left_out(self):
+        text = texts(self.card(walk(), messages_sent=None))
+
+        self.assertNotIn("1 in", text)
+        self.assertNotIn("reached the board", text)
+
+    def test_the_other_numbers_as_chips(self):
+        text = texts(self.card(walk()))
+
+        self.assertIn(messages.WRAPPED_NUMBERS_HEADING + "\n"
+                      "`6` posts  `30` received  `12` given\n"
+                      "`6.0%` of the board  `47 min` to the board  `▲ 5` ranks\n"
+                      "-# 2 more posts than 2025 · up 5 ranks since 2025 · 47 min is a typical post's wait", text)
+
+    def test_fans_and_the_stars_they_visited_as_bar_charts(self):
+        text = texts(self.card(walk()))
+
+        self.assertIn(messages.WRAPPED_WALK_FANS + "\n"
+                      f"`▰▰▰▰▰▰▰▰▰▰` 20 <@{FAN_ID}>\n"
+                      "`▰▰▰▰▰▱▱▱▱▱` 10 <@91>\n"
+                      + messages.WRAPPED_WALK_LOYAL.format(count=2) + "\n\n"
+                      + messages.WRAPPED_WALK_FAN_OF.format(name="Mia") + "\n"
+                      "`▰▰▰▰▰▰▰▰▰▰` 5 <@90>", text)
+
+    def test_names_a_co_star(self):
+        text = texts(self.card(walk(), users_fans=json.dumps({"90": 7}), fan_of_users=json.dumps({"90": 5})))
+
+        self.assertIn(messages.WRAPPED_WALK_CO_STAR.format(member="<@90>", received=7, given=5), text)
+
+    def test_places_and_emojis(self):
+        text = texts(self.card(walk()))
+
+        self.assertIn(messages.WRAPPED_WALK_CHANNELS.format(count=2, channels="<#100> 4 · <#101> 2"), text)
+        self.assertIn(messages.WRAPPED_WALK_EMOJIS.format(emojis="💀 9 · 🔥 3"), text)
+
+    def test_ranks_as_chips_then_the_ladder(self):
+        text = texts(self.card(walk(), user_ranks=json.dumps({"hallOfFameMessagePosts": 2, "usersFans": 1})))
+
+        self.assertIn("### Ranks\n"
+                      "`#2` posts  `#1` received\n"
+                      "`#1` <@55> 9 posts · rival, 3 posts ahead\n"
+                      "`#2` **Mia · 6 posts**\n"
+                      "`#3` <@56> 4 posts", text)
+
+    def test_a_neighbour_stored_without_a_rank_has_an_arrow(self):
+        text = texts(self.card(walk(rival=(55, 7, None), behind=(56, 1, None))))
+
+        self.assertIn("`▲` <@55> 7 posts · rival, 1 post ahead", text)
+        self.assertIn("`▼` <@56> 1 post", text)
+
+    def test_a_rival_level_on_posts(self):
+        """Ranked just ahead only by the order ranks were given in"""
+        text = texts(self.card(walk(rival=(55, 6, 1))))
+
+        self.assertIn("`#1` <@55> 6 posts" + messages.WRAPPED_WALK_RIVAL_LEVEL, text)
+
+    def test_the_top_member_has_nobody_ahead(self):
+        text = texts(self.card(walk(rival=None), user_ranks=json.dumps({"hallOfFameMessagePosts": 1})))
+
+        self.assertIn("`#1` **Mia · 6 posts**\n`#3` <@56> 4 posts", text)
+        self.assertNotIn("rival", text)
+
+    def test_when_the_lights_are_on(self):
+        """Three posts in March of the year, at 20:00 UTC; the 2024 post is not counted"""
+        text = texts(self.card(walk()))
+
+        self.assertIn(messages.WRAPPED_WALK_LIGHTS + "\n```\n· · █ · · · · · · · · ·\n"
+                      + wrapped_card.MONTH_INITIALS + "\n```", text)
+        self.assertIn(" · ".join([messages.WRAPPED_WALK_BUSIEST.format(month="March", posts=3), "Fridays",
+                                  messages.WRAPPED_WALK_HOUR.format(time=wrapped_card.hour_timestamp(20, YEAR)),
+                                  messages.WRAPPED_WALK_RUN.format(days="3 days")]), text)
+
+    def test_the_brightest_moment_says_how_fast_it_reached_the_board(self):
+        text = texts(self.card(walk()))
+
+        self.assertIn(messages.WRAPPED_WALK_BEST.format(reactions="41 reactions") + " · "
+                      + messages.WRAPPED_WALK_BEST_SPEED.format(time="47 minutes"), text)
+
+    def test_a_best_post_with_one_reaction_says_reaction(self):
+        text = texts(self.card(walk(), most_reacted_post_reaction_count=1))
+
+        self.assertIn("**1 reaction**", text)
+        self.assertNotIn("1 reactions", text)
 
     def test_has_the_cards_a_jump_link_and_an_invite(self):
-        labels = buttons(self.card())
+        labels = buttons(self.card(walk()))
 
         for label in (messages.WRAPPED_SQUARES_BUTTON, messages.WRAPPED_TOP_BUTTON, messages.WRAPPED_MINE_BUTTON,
                       messages.WRAPPED_JUMP):
             self.assertIn(label, labels)
 
-    def test_without_a_count_the_rate_is_left_out(self):
-        self.assertNotIn("1 in", texts(self.card(messages_sent=None)))
-
-    def test_lists_fans_emojis_channels_and_ranks_as_in_earlier_years(self):
-        text = texts(self.card())
-
-        self.assertIn(messages.WRAPPED_PLAQUE_FANS.format(members=f"<@{FAN_ID}> 20 · <@91> 10"), text)
-        self.assertIn(messages.WRAPPED_PLAQUE_FAN_OF.format(members="<@90> 5"), text)
-        self.assertIn(messages.WRAPPED_PLAQUE_EMOJIS.format(emojis="💀 9 · 🔥 3"), text)
-        self.assertIn(messages.WRAPPED_PLAQUE_CHANNELS.format(channels="<#100> 4 · <#101> 2"), text)
-        self.assertIn("**#2** posts", text)
-        self.assertIn("from **2** channels", text)
-
-    def best_post(self, nsfw=False):
-        return types.SimpleNamespace(content="no because why did the cat file my taxes", attachments=[], embeds=[],
-                                     channel=types.SimpleNamespace(is_nsfw=lambda: nsfw))
+    def best_post(self, nsfw=False, content_type=None):
+        attachments = []
+        if content_type:
+            extension = "mp4" if content_type.startswith("video/") else "png"
+            attachments = [types.SimpleNamespace(url=f"https://cdn.example/cat.{extension}", content_type=content_type,
+                                                 is_spoiler=lambda: False, flags=discord.AttachmentFlags._from_value(0))]
+        return types.SimpleNamespace(content="no because why did the cat file my taxes", attachments=attachments,
+                                     embeds=[], channel=types.SimpleNamespace(is_nsfw=lambda: nsfw))
 
     def test_quotes_the_best_post(self):
-        card = wrapped_card.wrapped_view(summary(), "Mia", None, self.best_post())
-        self.assertIn(">>> no because why did the cat file my taxes", texts(card))
+        self.assertIn(">>> no because why did the cat file my taxes",
+                      texts(self.card(walk(), avatar=None, best_post=self.best_post())))
 
     def test_leaves_out_the_words_of_an_age_restricted_best_post(self):
-        card = wrapped_card.wrapped_view(summary(), "Mia", None, self.best_post(nsfw=True))
-        self.assertNotIn("taxes", texts(card))
+        self.assertNotIn("taxes", texts(self.card(walk(), avatar=None, best_post=self.best_post(nsfw=True))))
+
+    def test_the_best_posts_picture_sits_beside_it(self):
+        view = self.card(walk(), avatar=None, best_post=self.best_post(content_type="image/png"))
+
+        [thumbnail] = self.thumbnails(view)
+        self.assertEqual("https://cdn.example/cat.png", thumbnail.media.url)
+        self.assertFalse(any(isinstance(item, discord.ui.MediaGallery) for item in view.walk_children()))
+
+    def test_a_video_plays_full_width_below_it(self):
+        """A thumbnail cannot play a video"""
+        view = self.card(walk(), avatar=None, best_post=self.best_post(content_type="video/mp4"))
+
+        self.assertEqual([], self.thumbnails(view))
+        self.assertTrue(any(isinstance(item, discord.ui.MediaGallery) for item in view.walk_children()))
+
+    @staticmethod
+    def thumbnails(view) -> list:
+        """The thumbnails beside the card's sections; without an avatar, only the best post's"""
+        return [item.accessory for item in view.walk_children()
+                if isinstance(item, discord.ui.Section) and isinstance(item.accessory, discord.ui.Thumbnail)]
+
+    def test_stays_within_discords_text_limit_with_full_lists(self):
+        """Five fans, five stars visited and five channels, all with long IDs"""
+        many = {str(10 ** 18 + index): 50 - index for index in range(10)}
+        view = self.card(walk(), users_fans=json.dumps(many), fan_of_users=json.dumps(many),
+                         most_used_channels=json.dumps(many))
+
+        self.assertLessEqual(len(texts(view)), 4000)
+
+
+class NumberChipTests(unittest.TestCase):
+    def chips(self, walk_value=None, **overrides):
+        return dict((label, value) for value, label in
+                    wrapped_card.number_chips(summary(**overrides), walk_value or wrapped_card.Walk()))
+
+    def notes(self, walk_value, **overrides):
+        return wrapped_card.number_notes(summary(**overrides), walk_value)
+
+    def test_every_chip_with_a_full_walk(self):
+        self.assertEqual({"posts": "6", "received": "30", "given": "12", "of the board": "6.0%",
+                          "to the board": "47 min", "ranks": "▲ 5"}, self.chips(walk()))
+
+    def test_only_the_wrapped_without_a_walk(self):
+        self.assertEqual({"posts": "6", "received": "30", "given": "12"}, self.chips())
+
+    def test_a_rank_lost_since_last_year(self):
+        ranks = json.dumps({"hallOfFameMessagePosts": 4})
+
+        self.assertEqual("▼ 3", self.chips(walk(last_year_rank=1), user_ranks=ranks)["ranks"])
+        self.assertIn("down 3 ranks since 2025", self.notes(walk(last_year_rank=1), user_ranks=ranks))
+
+    def test_fewer_posts_than_last_year(self):
+        self.assertIn("4 fewer posts than 2025", self.notes(walk(last_year_posts=10)))
+
+    def test_one_more_post_and_the_same_rank(self):
+        notes = self.notes(walk(last_year_posts=5, last_year_rank=2))
+
+        self.assertIn("1 more post than 2025", notes)
+        self.assertIn("same rank as 2025", notes)
+
+    def test_no_notes_for_a_member_new_this_year_without_times(self):
+        self.assertEqual([], self.notes(wrapped_card.Walk()))
+
+    def test_three_chips_to_a_row(self):
+        rows = wrapped_card.chip_rows([("6", "posts"), ("30", "received"), ("12", "given"), ("6.0%", "of the board")])
+
+        self.assertEqual(["`6` posts  `30` received  `12` given", "`6.0%` of the board"], rows)
+
+
+class BarTests(unittest.TestCase):
+    def test_in_proportion_to_the_top(self):
+        self.assertEqual("▰▰▰▰▰▱▱▱▱▱", wrapped_card.bar(10, 20))
+        self.assertEqual("▰▰▰▰▰▰▰▰▰▰", wrapped_card.bar(20, 20))
+
+    def test_anything_above_none_shows(self):
+        self.assertEqual("▰▱▱▱▱▱▱▱▱▱", wrapped_card.bar(1, 1000))
+
+    def test_none_is_empty(self):
+        self.assertEqual("▱" * wrapped_card.BAR_WIDTH, wrapped_card.bar(0, 5))
+        self.assertEqual("▱" * wrapped_card.BAR_WIDTH, wrapped_card.bar(3, 0))
+
+    def test_the_month_chart_is_taller_for_more_posts(self):
+        dated = [{"written": at(month, day)} for month, day in ((1, 1), (1, 2), (1, 3), (1, 4), (6, 1), (12, 1),
+                                                                (12, 2))]
+
+        self.assertEqual("```\n█ · · · · ▂ · · · · · ▄\n" + wrapped_card.MONTH_INITIALS + "\n```",
+                         wrapped_card.month_chart(dated))
+
+    def test_the_hour_is_a_discord_timestamp(self):
+        self.assertEqual(timestamp(datetime.datetime(YEAR, 12, 1, 23, tzinfo=datetime.timezone.utc), "t"),
+                         wrapped_card.hour_timestamp(23, YEAR))
+
+class WalkFactTests(unittest.TestCase):
+    def test_durations(self):
+        self.assertEqual("47 min", wrapped_card.duration_text(47.4, short=True))
+        self.assertEqual("1 minute", wrapped_card.duration_text(0.2))
+        self.assertEqual("3 h", wrapped_card.duration_text(185, short=True))
+        self.assertEqual("3 hours", wrapped_card.duration_text(185))
+        self.assertEqual("2 days", wrapped_card.duration_text(3000, short=True))
+
+    def test_the_typical_time_to_the_board_is_the_middle_one(self):
+        self.assertEqual(47, wrapped_card.typical_minutes_to_board(WALK_POSTS, YEAR))
+
+    def test_a_stored_time_before_the_message_was_written_is_not_counted(self):
+        """Rows from before the time a post was featured was kept"""
+        early = board_post(at(5, 1), -600)
+
+        self.assertIsNone(wrapped_card.minutes_to_board(early))
+        self.assertIsNone(wrapped_card.minutes_to_board(board_post(at(5, 1))))
+
+    def test_shares_of_the_board(self):
+        self.assertEqual("6.1%", wrapped_card.share_text(61, 1000))
+        self.assertEqual("23%", wrapped_card.share_text(23, 100))
+        self.assertIsNone(wrapped_card.share_text(5, 0))
+
+    def test_ordinals(self):
+        self.assertEqual("third", wrapped_card.ordinal(3))
+        self.assertEqual("11th", wrapped_card.ordinal(11))
+        self.assertEqual("22nd", wrapped_card.ordinal(22))
+
+    def test_loyal_fans_came_back_three_times_or_more(self):
+        member = summary(users_fans=json.dumps({"90": 3, "91": 2, str(FAN_ID): 20}))
+
+        self.assertEqual(2, member.loyal_fans)
+
+    def test_the_co_star_has_the_most_reactions_both_ways(self):
+        member = summary(users_fans=json.dumps({"90": 7, "91": 9, str(FAN_ID): 20}),
+                         fan_of_users=json.dumps({"90": 5, "91": 1, "92": 30}))
+
+        self.assertEqual((90, 7, 5), member.co_star)
+
+    def test_no_co_star_without_someone_both_ways(self):
+        self.assertIsNone(summary().co_star)
+
+
+class LoadWalkTests(unittest.TestCase):
+    def load(self, last_year=None, **row):
+        asked = {}
+
+        def ahead(_connection, guild_id, year, rank):
+            asked["ahead"] = (guild_id, year, rank)
+            return (55, 9, 1)
+
+        def behind(_connection, guild_id, year, rank):
+            asked["behind"] = (guild_id, year, rank)
+            return (56, 4, 3)
+
+        with mock.patch.object(wrapped_card.hof_wrapped_repo, "get_hof_wrapped",
+                               lambda _connection, _guild, _user, year: last_year if year == YEAR - 1 else None), \
+                mock.patch.object(wrapped_card.hall_of_fame_message_repo, "get_member_posts",
+                                  lambda *_args: WALK_POSTS), \
+                mock.patch.object(wrapped_card.hof_wrapped_repo, "count_wrapped_posts", lambda *_args: 100), \
+                mock.patch.object(wrapped_card.hof_wrapped_repo, "find_member_ahead", ahead), \
+                mock.patch.object(wrapped_card.hof_wrapped_repo, "find_member_behind", behind):
+            loaded = wrapped_card.load_walk(object(), wrapped_row(**row))
+        return loaded, asked
+
+    def test_reads_last_year_the_board_and_the_members_around(self):
+        loaded, asked = self.load(last_year={"hof_message_posts": 4,
+                                             "user_ranks": json.dumps({"hallOfFameMessagePosts": 7})})
+
+        self.assertEqual(wrapped_card.Walk(posts=WALK_POSTS, last_year_posts=4, last_year_rank=7, board_posts=100,
+                                           rival=(55, 9, 1), behind=(56, 4, 3)), loaded)
+        # By the member's stored rank, so members level on posts stay on the rungs next to them
+        self.assertEqual((GUILD_ID, YEAR, 2), asked["ahead"])
+        self.assertEqual((GUILD_ID, YEAR, 2), asked["behind"])
+
+    def test_a_member_new_this_year_has_nothing_to_compare(self):
+        loaded, _asked = self.load()
+
+        self.assertIsNone(loaded.last_year_posts)
+        self.assertIsNone(loaded.last_year_rank)
+
+    def test_ranks_stored_in_another_shape_are_ignored(self):
+        loaded, _asked = self.load(last_year={"hof_message_posts": 4, "user_ranks": "1"})
+
+        self.assertIsNone(loaded.last_year_rank)
+
+    def test_nobody_is_asked_about_for_a_member_without_posts_or_a_rank(self):
+        for row in ({"hof_message_posts": 0}, {"user_ranks": json.dumps({})}, {"user_ranks": "1"}):
+            with self.subTest(row=row):
+                loaded, asked = self.load(**row)
+
+                self.assertIsNone(loaded.rival)
+                self.assertIsNone(loaded.behind)
+                self.assertEqual({}, asked)
 
 
 class SendWrappedTests(unittest.IsolatedAsyncioTestCase):
-    async def test_posts_the_card_for_the_channel_without_pinging(self):
+    async def send(self):
         interaction = FakeInteraction()
         interaction.guild = types.SimpleNamespace(get_channel=lambda _channel_id: None)
         await wrapped_card.send_wrapped(interaction, wrapped_row(), TOTALS)
+        [(_content, sent)] = interaction.followups
+        return interaction, sent
+
+    async def test_posts_the_card_for_the_channel_without_pinging(self):
+        # main's startup, run by other tests, lends a connection; this card is made without one
+        with mock.patch.object(wrapped_card, "connect", None):
+            interaction, sent = await self.send()
 
         self.assertFalse(interaction.deferred.get("ephemeral", False))
-        [(_content, sent)] = interaction.followups
         self.assertNotIn("ephemeral", sent, "the card is for the whole channel")
         self.assertEqual(discord.AllowedMentions.none().to_dict(), sent["allowed_mentions"].to_dict())
-        self.assertIn("## Mia", texts(sent["view"]))
+        self.assertIn(f"# {wrapped_card.STAR} Mia", texts(sent["view"]))
+
+    async def test_reads_the_walk_when_it_can(self):
+        class Lend:
+            async def __aenter__(self):
+                return object()
+
+            async def __aexit__(self, *_args):
+                return False
+
+        with mock.patch.object(wrapped_card, "connect", lambda: Lend()), \
+                mock.patch.object(wrapped_card, "load_walk", lambda _connection, _row: walk()):
+            _interaction, sent = await self.send()
+
+        self.assertIn("third year on the walk", texts(sent["view"]))
+
 
 
 class BestPostMediaTests(unittest.TestCase):
@@ -465,3 +822,50 @@ class OwnReactionTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual({friend: 1}, hof_wrapped.users[author].usersFans)
             self.assertEqual({}, hof_wrapped.users[author].fanOfUsers)
             self.assertEqual({author: 1}, hof_wrapped.users[friend].fanOfUsers)
+
+
+class ReactionsGivenTests(unittest.IsolatedAsyncioTestCase):
+    """Reactions given were counted once per emoji and once more per post, so three emojis counted four."""
+
+    async def react(self, emojis_by_member: dict) -> dict:
+        import types
+        from unittest import mock
+        import hof_wrapped
+
+        class Users:
+            def __init__(self, ids):
+                self.ids = ids
+
+            def __aiter__(self):
+                async def gen():
+                    for user_id in self.ids:
+                        yield types.SimpleNamespace(id=user_id)
+                return gen()
+
+        author = 1
+        emojis = sorted({emoji for member_emojis in emojis_by_member.values() for emoji in member_emojis})
+        reactions = [types.SimpleNamespace(emoji=emoji, users=lambda emoji=emoji: Users(
+            [member for member, member_emojis in emojis_by_member.items() if emoji in member_emojis]))
+            for emoji in emojis]
+        message = types.SimpleNamespace(author=types.SimpleNamespace(id=author), reactions=reactions)
+
+        async def count(*_args, **_kwargs):
+            return len(reactions)
+
+        members = {user_id: hof_wrapped.User(user_id) for user_id in {author, *emojis_by_member}}
+        with mock.patch.dict(hof_wrapped.users, members, clear=True), \
+                mock.patch.object(hof_wrapped.message_reactions, "reaction_count", count):
+            await hof_wrapped.process_message_reactions(message, None)
+            return {user_id: user.reactionCount for user_id, user in hof_wrapped.users.items()}
+
+    async def test_three_emojis_on_a_post_count_three(self):
+        given = await self.react({2: ["🔥", "😂", "👏"]})
+
+        self.assertEqual(3, given[2])
+
+    async def test_one_emoji_counts_one(self):
+        given = await self.react({2: ["🔥"], 3: ["🔥", "😂"]})
+
+        self.assertEqual(1, given[2])
+        self.assertEqual(2, given[3])
+        self.assertEqual(0, given[1])
