@@ -16,7 +16,7 @@ import events
 import setup_check
 import utils
 from caches import ExpiringSet
-from enums import calculation_method_type
+from enums import calculation_method_type, command_refs
 from translations import messages
 from repositories import (hall_of_fame_message_repo, hof_wrapped_guild_status_repo, hof_wrapped_repo,
                           permission_warning_repo, server_config_repo, server_user_repo)
@@ -205,6 +205,17 @@ class CreateDatabaseContextTests(SetupTestCase):
 
         self.assertIn(messages.WHY_HINT, guild.created_channels[0].sent[0])
         self.assertIn(messages.WHY_MENU_NAME, messages.WHY_HINT)
+
+    async def test_welcome_message_offers_the_form_and_the_single_setting_commands(self):
+        guild, _ = await self.join()
+        welcome = guild.created_channels[0].sent[0]
+
+        self.assertIn(messages.SETTINGS_SET_UP_BUTTON, welcome)
+        for command in (command_refs.CONFIG, command_refs.SET_REACTION_THRESHOLD, command_refs.CALCULATION_METHOD,
+                        command_refs.CUSTOM_EMOJI_CHECK_LOGIC):
+            with self.subTest(command=command):
+                self.assertIn(command, welcome)
+        self.assertLessEqual(len(welcome), 2000)
 
     async def test_welcome_message_links_to_support_and_voting(self):
         guild, _ = await self.join()
