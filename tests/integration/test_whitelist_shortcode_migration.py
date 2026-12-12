@@ -33,6 +33,12 @@ class WhitelistShortcodeMigrationTests(DatabaseTestCase):
 
         self.assertEqual(["⭐", "🔥", "💀"], self.whitelist(1))
 
+    def test_converts_shortcodes_separated_by_commas(self):
+        self.store(1, [":star:, :fire:", ":skull:,:star:"])
+        self.migrate()
+
+        self.assertEqual(["⭐", "🔥", "💀"], self.whitelist(1))
+
     def test_keeps_the_order_and_the_entries_that_already_work(self):
         self.store(1, ["😂", ":heart:", "<:pepe:123456789012345678>", "😂"])
         self.migrate()

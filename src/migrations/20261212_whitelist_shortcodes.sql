@@ -5,8 +5,8 @@
 -- else, no reaction counts and nothing reaches its board. The command now converts shortcodes before
 -- storing them; this repairs what is already stored.
 --
--- What it changes: only entries made of nothing but shortcodes, such as ':fire:' or
--- ':star: :fire: :skull:'. Each becomes one entry per shortcode, converted to its emoji where the
+-- What it changes: only entries made of nothing but shortcodes, such as ':fire:',
+-- ':star: :fire: :skull:' or ':star:, :fire:'. Each becomes one entry per shortcode, converted to its emoji where the
 -- table below knows it, and repeated emojis are kept once, in the order first stored. A shortcode the
 -- table does not know, such as a custom emoji typed as :name: without its ID, stays as it was: it
 -- cannot be converted here, and /get_server_config and /troubleshoot now point it out. Entries that
@@ -257,7 +257,7 @@ INSERT INTO whitelist_shortcodes (name, emoji) VALUES
 
 WITH entries AS (
     SELECT sc.guild_id, e.entry, e.entry_index,
-           e.entry ~ '^\s*(:[A-Za-z0-9_+-]{1,32}:\s*)+$' AS is_shortcodes
+           e.entry ~ '^[\s,]*(:[A-Za-z0-9_+-]{1,32}:[\s,]*)+$' AS is_shortcodes
     FROM server_configs sc
     CROSS JOIN LATERAL unnest(sc.whitelisted_emojis) WITH ORDINALITY AS e(entry, entry_index)
 ),

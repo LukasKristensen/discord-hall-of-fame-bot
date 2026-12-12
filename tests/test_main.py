@@ -1134,6 +1134,18 @@ class WhitelistCommandTests(CommandTestCase):
 
         self.assertEqual([], self.writes)
         self.assertIn("full", interaction.response.messages[0])
+        self.assertEqual([True], interaction.response.ephemeral)
+
+    async def test_names_every_emoji_left_out_when_the_whitelist_is_already_full(self):
+        self.patch(main.validation, "WHITELIST_MAX_SIZE", 2)
+        self.stored_whitelist = ["🔥", "😂"]
+        interaction = FakeInteraction()
+        await main.whitelist_emoji.callback(interaction, "👍 ⭐ 🔥")
+
+        self.assertEqual([], self.writes)
+        reply = interaction.response.messages[0]
+        self.assertIn("full at 2 emojis: 👍 ⭐", reply)
+        self.assertIn("🔥 is already in the whitelist", reply)
 
     async def test_points_to_the_setting_when_the_whitelist_is_off(self):
         self.server.custom_emoji_check_logic = False

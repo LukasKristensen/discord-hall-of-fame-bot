@@ -105,7 +105,6 @@ WHITELIST_DEAD_ENTRIES = ("⚠️ Never matches a reaction, so it is not counted
                           "add the emoji again with {add}, picked from the emoji picker.")
 WHITELIST_REMOVED = "✅ {emoji} removed from the whitelist ({count} left)."
 WHITELIST_NOT_FOUND = "{emoji} is not in the whitelist. See the current list with {command}."
-WHITELIST_FULL = "The whitelist is full at {limit} emojis. Remove one with {command} before adding another."
 WHITELIST_EMPTY_NOTE = "\nThe whitelist is empty, so every emoji counts until one is added with {command}."
 FAILED_SETUP_HOF = ("Failed to setup Hall Of Fame for server {serverName}.\n"
                     "This may be due to missing permissions, try re-inviting the bot with the correct permissions.\n"

@@ -858,11 +858,10 @@ async def whitelist_emoji(interaction: discord.Interaction, emoji: str):
         lines.append(messages.WHITELIST_ALREADY_EXISTS.format(emoji=already[0]) if len(already) == 1 and not added
                      else messages.WHITELIST_ALREADY_LISTED.format(emojis=validation.listed(already)))
     if no_room:
-        lines.append(messages.WHITELIST_FULL.format(limit=validation.WHITELIST_MAX_SIZE,
-                                                    command=command_refs.UNWHITELIST_EMOJI) if not added
-                     else messages.WHITELIST_FULL_SKIPPED.format(limit=validation.WHITELIST_MAX_SIZE,
-                                                                 emojis=validation.listed(no_room),
-                                                                 command=command_refs.UNWHITELIST_EMOJI))
+        # Named even when nothing was added, so a paste of several shows which did not fit
+        lines.append(messages.WHITELIST_FULL_SKIPPED.format(limit=validation.WHITELIST_MAX_SIZE,
+                                                            emojis=validation.listed(no_room),
+                                                            command=command_refs.UNWHITELIST_EMOJI))
     not_emojis = [piece.typed for piece in parsed if piece.problem == validation.NOT_AN_EMOJI]
     if not_emojis:
         lines.append(messages.WHITELIST_NOT_AN_EMOJI.format(typed=validation.listed(not_emojis, quote=True)))
