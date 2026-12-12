@@ -580,8 +580,10 @@ def report(harness):
     if leaked_shares:
         failures.append(f"{leaked_shares} servers' connection shares were not released")
 
-    if options.slow_server_latency:
-        slow_server = 1000
+    # The slow server's own reactions are expected to wait and drop, so what they leave behind is shown
+    # but only the other servers can fail the run
+    slow_server = 1000 if options.slow_server_latency else None
+    if slow_server is not None:
         dropped_elsewhere = sum(count for server, count in harness.dropped_by_server.items()
                                 if server != slow_server)
         print(f"  dropped, slow server    {harness.dropped_by_server[slow_server]}")
@@ -595,7 +597,14 @@ def report(harness):
     print(f"  connections not returned {harness.pool.in_flight}")
 
     stale, missed = [], []
+    slow_stale, slow_missed = 0, 0
     for message in harness.messages:
+        if message.guild.id == slow_server:
+            row = harness.store.rows.get((message.guild.id, message.channel.id, message.id))
+            if message.live_count >= options.threshold:
+                slow_missed += row is None
+                slow_stale += row is not None and row["reaction_count"] != message.live_count
+            continue
         row = harness.store.rows.get((message.guild.id, message.channel.id, message.id))
         if message.live_count < options.threshold:
             continue
@@ -607,6 +616,8 @@ def report(harness):
             stale.append((message.id, row["reaction_count"], message.live_count))
     print(f"  stale counts on board   {len(stale)}")
     print(f"  never reached the board  {len(missed)}")
+    if slow_server is not None:
+        print(f"  slow server, stale/missed {slow_stale} / {slow_missed}  (expected, not a failure)")
     if stale:
         failures.append(f"{len(stale)} featured messages recorded a count that is not the final one "
                         f"(for example message {stale[0][0]}: stored {stale[0][1]}, actual {stale[0][2]})")
@@ -628,6 +639,8 @@ def report(harness):
         print("  FAILED")
         for failure in failures:
             print(f"    - {failure}")
+    elif slow_server is not None:
+        print("  OK - other servers lost nothing, no locks leaked, no connections lost, their counts settled")
     else:
         print("  OK - every event handled, no locks leaked, no connections lost, counts settled")
     print("=" * 72)
