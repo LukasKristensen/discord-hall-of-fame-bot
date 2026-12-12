@@ -62,6 +62,9 @@ class InstrumentedPool:
         self.peak_in_flight = 0
         self.exhausted = 0
         self.handed_out = 0
+        # How long each connection stayed checked out, which is what decides whether one slow server can
+        # starve the others: a connection held across a Discord call is held for the whole round trip
+        self.hold_seconds = []
 
     def getconn(self):
         if self.in_flight >= self.maxconn:
@@ -72,13 +75,15 @@ class InstrumentedPool:
         self.handed_out += 1
         return FakeConnection(self.db_latency)
 
-    def putconn(self, _connection):
+    def putconn(self, connection):
         self.in_flight -= 1
+        self.hold_seconds.append(time.perf_counter() - connection.checked_out_at)
 
 
 class FakeConnection:
     def __init__(self, latency):
         self.latency = latency
+        self.checked_out_at = time.perf_counter()
 
     def commit(self):
         # Blocking on purpose: psycopg2 is synchronous, so a commit stalls the whole event loop
@@ -547,7 +552,13 @@ def report(harness):
     print()
     print(f"  pool peak in flight     {harness.pool.peak_in_flight} of {options.pool_size}")
     print(f"  pool exhausted          {harness.pool.exhausted}")
-    print(f"  connections handed out  {harness.pool.handed_out}")
+    print(f"  connections handed out  {harness.pool.handed_out}  "
+          f"({harness.pool.handed_out / max(1, options.events):.1f} borrows per event)")
+    holds = harness.pool.hold_seconds
+    print(f"  connection held p50     {percentile(holds, 0.50) * 1000:.1f} ms")
+    print(f"  connection held p95     {percentile(holds, 0.95) * 1000:.1f} ms")
+    print(f"  connection held max     {max(holds, default=0) * 1000:.1f} ms")
+    print(f"  connection time total   {sum(holds):.2f}s  ({sum(holds) / max(1, options.events) * 1000:.1f} ms per event)")
     print()
     latencies = harness.latencies
     print(f"  latency p50             {percentile(latencies, 0.50) * 1000:.0f} ms")
