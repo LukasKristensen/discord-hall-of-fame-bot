@@ -1819,7 +1819,9 @@ async def set_hall_of_fame_channel(interaction: discord.Interaction, channel: di
         needs_setup = (server_class is None
                        or server_config_repo.check_if_guild_exists(connection, interaction.guild_id) is False)
         if needs_setup:
-            new_server_class = await events.guild_join(interaction.guild, connection, bot, channel)
+            # A rate limit reaches on_app_command_error, which tells the member to try again in a minute
+            new_server_class = await events.guild_join(interaction.guild, connection, bot, channel,
+                                                       raise_rate_limited=True)
             if new_server_class is None:
                 await send_error(interaction, messages.HOF_CHANNEL_SETUP_FAILED.format(channel=channel.mention))
                 return

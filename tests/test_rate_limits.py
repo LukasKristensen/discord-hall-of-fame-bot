@@ -27,6 +27,8 @@ from tests.test_hall_of_fame_posting import (PostingTestCase, FakeBot as Posting
                                               FakeTargetChannel, TARGET_CHANNEL_ID)
 from tests.test_main import CommandTestCase, FakeInteraction, FakePool, MainTestCase, GUILD_ID
 from tests.test_server_class import build_server
+from tests.test_flagged_media import TakeDownTestCase, board_post as flagged_board_post
+from tests.test_validate_message import FakeAttachment, GateTestCase, database_row
 
 ERROR_CHANNEL_ID = 1344070396575617085
 
@@ -199,9 +201,19 @@ class ReplyContextTests(unittest.IsolatedAsyncioTestCase):
 
 
 class RawComponentsTests(unittest.IsolatedAsyncioTestCase):
-    async def test_unreadable_components_are_none(self):
+    async def test_a_rate_limited_read_is_unknown_rather_than_clean(self):
+        """None would read as no flags, so the read raises for the caller to retry."""
         async def get_message(*_args):
             raise rate_limited()
+
+        bot = types.SimpleNamespace(http=types.SimpleNamespace(get_message=get_message))
+
+        with self.assertRaises(discord.RateLimited):
+            await utils.fetch_raw_components(bot, 1, 2)
+
+    async def test_a_refused_read_is_still_none(self):
+        async def get_message(*_args):
+            raise discord.HTTPException(types.SimpleNamespace(status=500, reason="Server Error"), "boom")
 
         bot = types.SimpleNamespace(http=types.SimpleNamespace(get_message=get_message))
 
@@ -477,6 +489,270 @@ class DailyTaskTests(unittest.IsolatedAsyncioTestCase):
             await events.daily_task(bot, FakeConnection(), {300: server_class}, True, Borrow)
 
         self.assertTrue(any("rate-limited the leaderboard update" in entry for entry in self.logged))
+
+
+
+def rate_limited_first(times, then, wait=0.01):
+    """An async callable that is rate-limited the first times it is called, then does what then does"""
+    calls = []
+
+    async def call(*args, **kwargs):
+        calls.append(args)
+        if len(calls) <= times:
+            raise rate_limited(wait)
+        return await then(*args, **kwargs)
+
+    call.calls = calls
+    return call
+
+
+class SafetyRetryMixin:
+    """A safety check or take-down Discord rate-limits is retried in the background, never dropped."""
+
+    def start_safety_retries(self):
+        patcher = mock.patch.object(utils, "pending_safety_retries", {})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    async def settle(self):
+        await asyncio.gather(*list(utils.pending_safety_retries.values()))
+
+
+class SafetyTakeDownTests(SafetyRetryMixin, TakeDownTestCase):
+    def setUp(self):
+        super().setUp()
+        self.start_safety_retries()
+        self.levels = []
+
+        async def record_log(_bot, message, server_id=None, *args, **kwargs):
+            self.logged.append((str(message), server_id))
+            self.levels.append(kwargs.get("log_level"))
+
+        self.patch_log = mock.patch.object(utils, "logging", record_log)
+        self.patch_log.start()
+        self.addCleanup(self.patch_log.stop)
+        self.post = flagged_board_post(flags=utils.GORE_CONTENT)
+        self.edit = self.post.edit
+
+    async def test_a_rate_limited_take_down_is_retried_until_it_goes_through(self):
+        self.post.edit = rate_limited_first(2, self.edit)
+        self.assertFalse(await utils.take_down_flagged_post(self.post, self.board, self.bot, GUILD_ID))
+        self.assertEqual([], self.post.edits)
+
+        await self.settle()
+
+        self.assertEqual(1, len(self.post.edits))
+        self.assertTrue(any("Took down" in entry for entry, _ in self.logged))
+        self.assertEqual({}, utils.pending_safety_retries)
+
+    async def test_a_post_is_retried_once_at_a_time(self):
+        self.post.edit = rate_limited_first(2, self.edit)
+        await utils.take_down_flagged_post(self.post, self.board, self.bot, GUILD_ID)
+        await utils.take_down_flagged_post(self.post, self.board, self.bot, GUILD_ID)
+        self.assertEqual(1, len(utils.pending_safety_retries))
+
+        await self.settle()
+
+        self.assertEqual(1, len(self.post.edits))
+
+    async def test_pages_the_developer_once_the_waits_pass_the_limit(self):
+        self.post.edit = rate_limited_first(100, self.edit, wait=0.03)
+        with mock.patch.object(utils, "safety_retry_limit_seconds", 0.05):
+            await utils.take_down_flagged_post(self.post, self.board, self.bot, GUILD_ID)
+            await self.settle()
+
+        self.assertEqual([], self.post.edits)
+        self.assertIn(log_type.CRITICAL, self.levels)
+        self.assertTrue(any(f"board post {self.post.id}" in entry for entry, _ in self.logged))
+
+    async def test_a_post_deleted_meanwhile_needs_nothing_more(self):
+        async def gone(**_kwargs):
+            raise discord.NotFound(types.SimpleNamespace(status=404, reason="Not Found"), "Unknown Message")
+
+        self.post.edit = rate_limited_first(1, gone)
+        await utils.take_down_flagged_post(self.post, self.board, self.bot, GUILD_ID)
+        await self.settle()
+
+        self.assertEqual([], self.logged)
+
+    async def test_the_retry_holds_no_database_connection(self):
+        """In the reaction path, the reaction gives its connection back before the retry waits."""
+        main_patches = [
+            mock.patch.object(main, "server_classes", {GUILD_ID: build_server(guild_id=GUILD_ID)}),
+            mock.patch.object(main, "connection_pool", FakePool()),
+            mock.patch.object(main, "bot", None),
+            mock.patch.object(main, "connection_slots", asyncio.Semaphore(1)),
+            mock.patch.object(main, "message_locks", main.concurrency.KeyedLocks()),
+            mock.patch.object(main, "server_reaction_slots", main.concurrency.KeyedSlots(1)),
+        ]
+        for patcher in main_patches:
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.post.edit = rate_limited_first(1, self.edit, wait=0.05)
+
+        async def validate(*_args, **_kwargs):
+            await utils.take_down_flagged_post(self.post, self.board, self.bot, GUILD_ID)
+
+        with mock.patch.object(utils, "validate_message", validate):
+            await main.handle_raw_reaction(types.SimpleNamespace(guild_id=GUILD_ID, message_id=10, channel_id=1,
+                                                                 user_id=2, member=None), "on_raw_reaction_add")
+
+        self.assertEqual(1, main.connection_pool.returned)
+        self.assertFalse(main.connection_slots.locked())
+        self.assertEqual([], self.post.edits, "still waiting on Discord")
+        await self.settle()
+        self.assertEqual(1, len(self.post.edits))
+
+
+class NewPostScanTests(SafetyRetryMixin, PostingTestCase):
+    """A new post's scan results are read back, and a rate-limited read is unknown rather than clean."""
+
+    def setUp(self):
+        super().setUp()
+        self.start_safety_retries()
+        self.target_channel = FakeTargetChannel()
+        self.bot = PostingBot({TARGET_CHANNEL_ID: self.target_channel})
+        self.patch_repo()
+
+        async def flagged(_channel_id, _message_id):
+            return {"components": [{"type": 17, "components": [{"type": 12, "items": [
+                {"media": {"url": "https://cdn.example/a.png", "content_scan_metadata": {"flags": 1 << 1}}}]}]}]}
+
+        self.get_message = rate_limited_first(1, flagged)
+        self.bot.http = types.SimpleNamespace(get_message=self.get_message)
+
+    async def test_a_rate_limited_read_is_retried_and_the_flagged_post_taken_down(self):
+        await utils.post_hall_of_fame_message(FakeSourceMessage(), self.bot, FakeConnection(), TARGET_CHANNEL_ID, 5)
+        posted = self.target_channel.sent[0]
+        self.assertEqual([], posted.edits)
+        self.assertEqual(1, len(self.inserted), "the post is recorded, so it can be restored")
+
+        await self.settle()
+
+        self.assertEqual(2, len(self.get_message.calls))
+        self.assertEqual(1, len(posted.edits), "the flagged post is blanked")
+
+
+class SafetyHideTests(SafetyRetryMixin, GateTestCase):
+    """A post whose source message was flagged since is hidden, even through a rate limit."""
+
+    def setUp(self):
+        super().setUp()
+        self.start_safety_retries()
+        self.hidden = []
+
+        async def hide(*args, **kwargs):
+            self.hidden.append(kwargs)
+
+        self.remove_embed = rate_limited_first(1, hide)
+        patcher = mock.patch.object(utils, "remove_embed", self.remove_embed)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    async def test_a_rate_limited_safety_hide_is_retried(self):
+        self.build(attachments=[FakeAttachment(flags=utils.GORE_CONTENT)], db_message=database_row())
+        await self.run_gate()
+        self.assertEqual([], self.hidden)
+
+        await self.settle()
+
+        self.assertEqual([{"guild_id": GUILD_ID, "always": True}], self.hidden)
+        self.assertFalse(self.update_counter.called)
+
+
+class FirstSetupTests(CommandTestCase):
+    """Setting the board up with the command tells the member to try again, not that setup failed."""
+
+    def setUp(self):
+        super().setUp()
+        self.patch(main, "server_classes", {201: build_server(guild_id=201)})
+        self.notices = []
+
+        async def create(*_args, **_kwargs):
+            raise rate_limited()
+
+        async def notice(_bot, guild, content):
+            self.notices.append(content)
+            return True
+
+        self.patch(main.events.utils, "create_database_context", create)
+        self.patch(main.events.utils, "send_message_to_highest_prio_channel", notice)
+        self.patch(main.events, "recent_setup_failure_notices", ExpiringSet(ttl_seconds=60))
+
+    def channel(self):
+        granted = FakePermissions()
+        return types.SimpleNamespace(id=300, mention="<#300>", permissions_for=lambda _member: granted, sent=[])
+
+    async def test_the_command_hears_it_was_rate_limited(self):
+        interaction = FakeInteraction()
+        with self.assertRaises(discord.RateLimited) as raised:
+            await main.set_hall_of_fame_channel.callback(interaction, self.channel())
+        await main.on_app_command_error(interaction, discord.app_commands.CommandInvokeError(
+            types.SimpleNamespace(name="set_hall_of_fame_channel", qualified_name="set_hall_of_fame_channel"),
+            raised.exception))
+
+        self.assertEqual([messages.COMMAND_RATE_LIMITED], interaction.followup.messages)
+        self.assertEqual([], self.notices, "no public notice that setup failed")
+        self.assertNotIn(GUILD_ID, main.server_classes)
+
+    async def test_the_join_event_still_records_the_join(self):
+        """Raising there would roll back the join row, so it keeps answering None and posting the notice."""
+        guild = types.SimpleNamespace(id=GUILD_ID, name="Test Server")
+        self.assertIsNone(await main.events.guild_join(guild, FakeConnection(), None))
+        self.assertEqual(1, len(self.notices))
+
+
+class CleanupFailureTests(PostingTestCase):
+    """A post sent but not stored is taken back, and a failed take-back must not hide why."""
+
+    def setUp(self):
+        super().setUp()
+        self.levels = []
+
+        async def record_log(_bot, message, *args, **kwargs):
+            self.logged.append(str(message))
+            self.levels.append(kwargs.get("log_level"))
+
+        self.patch(utils, "logging", record_log)
+        self.target_channel = FakeTargetChannel()
+        self.bot = PostingBot({TARGET_CHANNEL_ID: self.target_channel})
+        self.patch_repo()
+        original_send = self.target_channel.send
+
+        async def send(*args, **kwargs):
+            posted = await original_send(*args, **kwargs)
+
+            async def delete():
+                raise rate_limited()
+
+            posted.delete = delete
+            return posted
+
+        self.target_channel.send = send
+
+    async def post(self):
+        await utils.post_hall_of_fame_message(FakeSourceMessage(), self.bot, FakeConnection(), TARGET_CHANNEL_ID, 5)
+
+    async def test_the_original_error_is_still_logged(self):
+        async def count_fails(*_args, **_kwargs):
+            raise RuntimeError("count failed")
+
+        self.patch(utils, "reaction_count", count_fails)
+        await self.post()
+
+        self.assertTrue(any("count failed" in entry for entry in self.logged))
+        self.assertTrue(any("Could not take back" in entry for entry in self.logged))
+
+    async def test_a_rate_limit_still_reaches_the_reaction_path(self):
+        async def count_rate_limited(*_args, **_kwargs):
+            raise rate_limited(41.5)
+
+        self.patch(utils, "reaction_count", count_rate_limited)
+        with self.assertRaises(discord.RateLimited) as raised:
+            await self.post()
+
+        self.assertEqual(41.5, raised.exception.retry_after, "the count's rate limit, not the take-back's")
+        self.assertEqual([log_type.CRITICAL], self.levels, "the post left up with no row is paged")
 
 
 if __name__ == "__main__":

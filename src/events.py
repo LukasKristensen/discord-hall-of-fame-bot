@@ -206,18 +206,24 @@ async def on_message(message: discord.Message, bot: discord.Client, server_confi
         pass
 
 
-async def guild_join(server, connection, bot, custom_channel: discord.TextChannel = None):
+async def guild_join(server, connection, bot, custom_channel: discord.TextChannel = None,
+                     raise_rate_limited: bool = False):
     """
     Event handler for when the bot is added to a server
     :param server:
     :param connection:
     :param bot:
     :param custom_channel: Optional custom channel ID for the Hall of Fame channel
+    :param raise_rate_limited: Let discord.RateLimited through, posting nothing, for a member setting the board
+        up with a command, who is then told to try again in a minute rather than that setup failed. The join
+        event leaves it off, as raising there would also roll back recording the join
     :return:
     """
     try:
         return await utils.create_database_context(bot, server, connection, custom_channel)
     except Exception as e:
+        if raise_rate_limited and isinstance(e, discord.RateLimited):
+            raise
         await utils.logging(bot, f"Failed to create the database context for a server: {e}", server.id)
         if recent_setup_failure_notices.add_if_absent(server.id):
             await utils.send_message_to_highest_prio_channel(bot, server,
