@@ -289,12 +289,14 @@ def plural(count: int) -> str:
 
 async def report_connection_drops(count: int):
     """
-    Page about events dropped waiting for a database connection, with how many since the last page
+    Page about waits for a database connection that gave up, with how many since the last page. Every
+    caller of get_db_connection is counted, so it covers commands, startup and daily work as well as
+    reactions
     :param count: How many callers gave up waiting since the last report
     """
-    await utils.logging(bot, f"Waited {connection_wait_timeout_seconds} seconds for a database connection "
-                             f"and gave up {count} time{plural(count)} since this was last logged, "
-                             f"so those events were not handled", log_level=log_type.CRITICAL)
+    await utils.logging(bot, f"{count} wait{plural(count)} for a database connection gave up after "
+                             f"{connection_wait_timeout_seconds} seconds since this was last logged, so that many "
+                             f"reactions, commands or other tasks were not handled", log_level=log_type.CRITICAL)
 
 
 # Every caller that gives up is counted, while the page goes out at most once per window like any

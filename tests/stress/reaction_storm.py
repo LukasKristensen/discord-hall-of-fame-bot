@@ -426,9 +426,9 @@ class Harness:
             elif "behind this server's other reactions" in text:
                 self.errors["waited behind its own server's share"] += 1
                 self.dropped_by_server[server_id] += 1
-            elif "for a database connection and gave up" in text:
+            elif "for a database connection gave up" in text:
                 # One page per window carries how many gave up, and the handler logs nothing more
-                dropped = int(re.search(r"gave up (\d+) time", text).group(1))
+                dropped = int(re.search(r"(\d+) waits? for a database connection gave up", text).group(1))
                 self.errors["waited for a database connection"] += dropped
                 self.dropped_by_server[server_id or current_server.get()] += dropped
             elif "Error in" in text or "Database error" in text:

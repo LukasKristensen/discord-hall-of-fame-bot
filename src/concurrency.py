@@ -106,6 +106,12 @@ class DropReport:
         self._last_reported = self._clock()
         try:
             await self._report(count)
+        except asyncio.CancelledError:
+            # Cancelled mid-report, by the loop shutting down or the caller's own task, so the count is
+            # kept for the next report. drop() never cancels a report already sending: _flush_later
+            # lets go of _flush_task before it sends
+            self._pending += count
+            raise
         except Exception:
             # The count rides along with the next report rather than being lost. Nor is it raised: the
             # caller is already failing for the drop itself, and that is the error it should see

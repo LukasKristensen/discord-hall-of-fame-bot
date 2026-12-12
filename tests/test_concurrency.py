@@ -314,5 +314,61 @@ class DropReportTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([1, 1, 1], reports)
 
 
+    async def test_a_report_cancelled_while_sending_keeps_its_count(self):
+        """The loop shutting down, or the caller's task being cancelled, must not lose the held drops."""
+        now = [0.0]
+        started = asyncio.Event()
+        reports = []
+        sending = []
+
+        async def report(count):
+            reports.append(count)
+            if len(reports) == 2:
+                sending.append(asyncio.current_task())
+                started.set()
+                await asyncio.sleep(10)
+
+        drops = concurrency.DropReport(0.05, report, clock=lambda: now[0])
+        await drops.drop()
+        await drops.drop()
+        await drops.drop()
+        now[0] = 0.05
+        await asyncio.wait_for(started.wait(), 1)
+        sending[0].cancel()
+        await asyncio.gather(sending[0], return_exceptions=True)
+
+        self.assertEqual([1, 2], reports)
+        self.assertEqual(2, drops.pending)
+
+    async def test_a_drop_after_the_window_never_cancels_a_report_already_sending(self):
+        now = [0.0]
+        started = asyncio.Event()
+        finish = asyncio.Event()
+        reports = []
+        sending = []
+
+        async def report(count):
+            reports.append(count)
+            if len(reports) == 2:
+                sending.append(asyncio.current_task())
+                started.set()
+                await finish.wait()
+
+        drops = concurrency.DropReport(0.05, report, clock=lambda: now[0])
+        await drops.drop()
+        await drops.drop()
+        now[0] = 0.05
+        await asyncio.wait_for(started.wait(), 1)
+        # The held report is sending, and its window has passed by the time the next drop arrives
+        now[0] = 0.2
+        await drops.drop()
+        finish.set()
+        await asyncio.sleep(0.01)
+
+        self.assertFalse(sending[0].cancelled())
+        self.assertEqual([1, 1, 1], reports)
+        self.assertEqual(0, drops.pending)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -828,13 +828,13 @@ class ConnectionSlotTests(MainTestCase):
 
         await self.give_up(3)
         self.assertEqual(1, len(self.logged))
-        self.assertIn("gave up 1 time since", self.logged[0])
+        self.assertTrue(self.logged[0].startswith("1 wait for a database connection gave up"))
 
         now[0] += utils.duplicate_log_window_seconds
         await self.give_up(1)
 
         self.assertEqual(2, len(self.logged))
-        self.assertIn("gave up 3 times since", self.logged[1])
+        self.assertTrue(self.logged[1].startswith("3 waits for a database connection gave up"))
         self.assertEqual([log_type.CRITICAL, log_type.CRITICAL], levels)
 
     async def test_the_count_is_sent_when_the_window_ends_without_another_drop(self):
@@ -848,7 +848,7 @@ class ConnectionSlotTests(MainTestCase):
         await asyncio.sleep(0.1)
 
         self.assertEqual(2, len(self.logged))
-        self.assertIn("gave up 2 times since", self.logged[1])
+        self.assertTrue(self.logged[1].startswith("2 waits for a database connection gave up"))
 
     async def test_the_queue_is_sized_to_the_pool_behind_it(self):
         """Longer than the pool and psycopg2 raises again; shorter and connections sit unused."""
@@ -966,7 +966,7 @@ class ServerReactionShareTests(MainTestCase):
 
         self.assertNotIn(99, self.handled)
         self.assertEqual(1, len(self.logged))
-        self.assertIn("gave up 1 time", self.logged[0])
+        self.assertTrue(self.logged[0].startswith("1 wait for a database connection gave up"))
         self.assertEqual([log_type.CRITICAL], self.levels)
 
     async def test_an_error_with_no_text_is_logged_by_its_type(self):
