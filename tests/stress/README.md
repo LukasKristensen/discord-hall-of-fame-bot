@@ -49,7 +49,7 @@ share of connections each server may hold (`reaction_connections_per_server` in 
 slow server takes every connection and other servers' reactions are dropped. With the share, only the
 slow server's own reactions wait or drop. Note that `storm` puts every hot message in that first
 server, so the share also caps how fast one very busy server is served. The slow server's own stale or
-missing posts are shown apart (`behind, slow server`) rather than failing the run.
+missing posts are shown apart (`slow server, stale/missed`) rather than failing the run.
 
 **`--rate-limit-wait`** is the longest the bot sleeps for one rate limit (`max_ratelimit_timeout`,
 `discord_rate_limit_wait_seconds` in `main.py`, 30 seconds). A round trip slower than that fails at
