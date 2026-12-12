@@ -113,7 +113,7 @@ async def fetch_raw_components(bot, channel_id: int, message_id: int):
     """
     try:
         data = await bot.http.get_message(channel_id, message_id)
-    except (discord.HTTPException, AttributeError):
+    except (discord.HTTPException, discord.RateLimited, AttributeError):
         return None
     return data.get("components") if isinstance(data, dict) else None
 
@@ -589,6 +589,11 @@ async def post_hall_of_fame_message(message: discord.Message, bot: discord.Clien
                 None, author_post_limit=member_post_limit)
     except Exception as e:
         await hall_of_fame_message.delete()
+        if isinstance(e, discord.RateLimited):
+            # Counting asks Discord who reacted, and it asked for a longer wait than the bot sleeps. Nothing
+            # is broken, so it is not a page: the reaction path logs it once for the server, and the next
+            # reaction posts the message again
+            raise
         await logging(bot, e, message.guild.id, log_level=log_type.CRITICAL)
         return
 
@@ -1051,7 +1056,12 @@ async def logging(bot: discord.Client, message, server_id=None, new_value=None, 
             return  # Do not send duplicate error message
 
         message_prefix = "<@230698327589650432> " if log_level == log_type.CRITICAL and ping_developer else ""
-        await channel.send(f"{message_prefix}```diff\n{date_formatted_message}\n```")
+        try:
+            await channel.send(f"{message_prefix}```diff\n{date_formatted_message}\n```")
+        except discord.RateLimited:
+            # The log channel itself is rate-limited, which a burst of errors can do. Logging is called from
+            # error handlers, so raising here would turn every reported error into an unhandled one
+            print(f"Log channel rate-limited, so this was not posted: {date_formatted_message}", flush=True)
 
 
 # The short field of the feedback form is a title, and the long one goes into a single embed field, which
@@ -1145,10 +1155,14 @@ async def create_feedback_form(interaction: discord.Interaction, bot, topic: str
                 on_sent(feedback_interaction.user.id)
             try:
                 await target_channel.send(embed=embed)
-            except Exception:
+            except Exception as error:
                 # A form that failed does not count toward the member's daily limit
                 if on_unsent is not None:
                     on_unsent(feedback_interaction.user.id)
+                if isinstance(error, discord.RateLimited):
+                    # A form has no error handler that answers, so the member would only see that it failed
+                    await feedback_interaction.response.send_message(messages.COMMAND_RATE_LIMITED, ephemeral=True)
+                    return
                 raise
             await feedback_interaction.response.send_message(messages.FEEDBACK_SENT, ephemeral=True)
 

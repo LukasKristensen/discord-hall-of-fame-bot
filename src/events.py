@@ -42,6 +42,8 @@ permission_warning_limit = 3
 setup_failure_notice_seconds = 3600
 recent_setup_failure_notices = ExpiringSet(ttl_seconds=setup_failure_notice_seconds)
 
+RATE_LIMITED_REACTION_LOG = "Discord rate-limited this server past the bot's wait limit, so a reaction was dropped"
+
 
 async def post_wrapped():
     """
@@ -108,7 +110,7 @@ async def bot_login(bot: discord.Client, tree):
     try:
         await tree.sync()
         await utils.logging(bot, f"Logged in as {bot.user}")
-    except discord.HTTPException as e:
+    except (discord.HTTPException, discord.RateLimited) as e:
         await utils.logging(bot, f"Failed to sync commands: {e}")
     await bot.change_presence(activity=discord.CustomActivity(name="🔥 Sweeping for legendary moments!", type=5))
     await utils.logging(bot, f"Total servers: {len(bot.guilds)}")
@@ -126,6 +128,11 @@ async def on_raw_reaction(message: discord.RawReactionActionEvent, bot: discord.
 
     try:
         await utils.validate_message(message, bot, connection, server_config)
+    except discord.RateLimited:
+        # Discord asked for a longer wait than the bot sleeps with a connection held (#113), so the
+        # reaction is dropped, and the next one on the message catches up. Logged without the wait,
+        # which differs every time, so a server being rate-limited is one line rather than one a reaction
+        await utils.logging(bot, RATE_LIMITED_REACTION_LOG, message.guild_id, validate_for_duplicates=True)
     except Exception as e:
         # A message that has been deleted since it was reacted to is ordinary, and reporting it
         # would bury everything else
@@ -260,6 +267,10 @@ async def daily_task(bot, connection, server_classes, dev_testing, borrow_connec
         if isinstance(error, asyncio.TimeoutError):
             await utils.logging(bot, f"Timed out updating leaderboard for server {server_class.guild_id} "
                                      f"after {daily_task_guild_timeout_seconds} seconds", server_class.guild_id)
+            return
+        if isinstance(error, discord.RateLimited):
+            await utils.logging(bot, f"Discord rate-limited the leaderboard update for server "
+                                     f"{server_class.guild_id}, so it is tried again tomorrow", server_class.guild_id)
             return
         await utils.logging(bot, f"Error updating leaderboard for server {server_class.guild_id}: {error}")
 
@@ -436,7 +447,7 @@ async def check_write_permissions_to_hall_of_fame_channel(bot: discord.Client, s
         permissions = channel.permissions_for(guild.me)
         try:
             await utils.refresh_board_topic(channel, permissions)
-        except discord.HTTPException:
+        except (discord.HTTPException, discord.RateLimited):
             # Tried again tomorrow, and must not cost the server its permission check today
             pass
         # The same list /troubleshoot reports, so the two never disagree about a board
