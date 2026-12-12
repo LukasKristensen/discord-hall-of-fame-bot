@@ -617,5 +617,68 @@ class LadderNeighbourTests(DatabaseTestCase):
         self.assertEqual((None, None), self.neighbours(3))
 
 
+@skip_without_database
+class GlobalWrappedTotalsTests(DatabaseTestCase):
+    """Everyone's Wrapped numbers across servers, for the top percentages on a member's Wrapped."""
+
+    def save(self, guild_id, user_id, posts, messages_sent=None, users_fans="{}", fan_of_users="{}",
+             most_used_emojis="{}", most_used_channels="{}"):
+        hof_wrapped_repo.insert_hof_wrapped(
+            self.connection, guild_id=guild_id, user_id=user_id, year=version.WRAPPED_YEAR, reaction_count=0,
+            hof_message_posts=posts, most_used_channels=most_used_channels, most_used_emojis=most_used_emojis,
+            most_reacted_post_message_id=None, most_reacted_post_channel_id=None,
+            most_reacted_post_reaction_count=0, fan_of_users=fan_of_users, users_fans=users_fans, user_ranks="{}")
+        if messages_sent is not None:
+            self.execute("UPDATE hof_wrapped SET messages_sent = %s WHERE guild_id = %s AND user_id = %s",
+                         (messages_sent, guild_id, user_id))
+
+    def setUp(self):
+        super().setUp()
+        for guild_id in (FIRST, SECOND):
+            server_config_repo.insert_server_config(self.connection, guild_id)
+            # Enough members in each server's Wrapped to count, none of them with anything
+            for member in range(hof_wrapped_repo.GLOBAL_MIN_SERVER_MEMBERS):
+                self.save(guild_id, 1000 + member, 0)
+        self.save(FIRST, 1, 3, messages_sent=30, users_fans=json.dumps({"7": 4, "8": 2}),
+                  fan_of_users=json.dumps({"2": 5}), most_used_emojis=json.dumps({"🔥": 5}),
+                  most_used_channels=json.dumps({"500": 3}))
+        self.save(SECOND, 1, 2, users_fans=json.dumps({"9": 1}), most_used_channels=json.dumps({"800": 1, "801": 1}))
+        # A Wrapped stored before these columns held JSON objects counts as none of them
+        self.save(FIRST, 2, 4, messages_sent=8, users_fans="[]", most_used_channels="")
+
+    def totals(self):
+        return sorted(hof_wrapped_repo.get_global_wrapped_totals(self.connection, version.WRAPPED_YEAR))
+
+    def test_adds_up_each_members_numbers_across_servers(self):
+        # The members with nothing are in both servers, so each is counted once
+        self.assertEqual([(0,) * 7] * 10 + [(4, 0, 0, 0, 0, 4, 8), (5, 7, 5, 5, 3, 3, 30)], self.totals())
+        self.assertEqual(dict(zip(hof_wrapped_repo.GLOBAL_FIELDS, (5, 7, 5, 5, 3, 3, 30))),
+                         hof_wrapped_repo.get_member_global_wrapped(self.connection, 1, version.WRAPPED_YEAR))
+
+    def test_leaves_out_servers_not_counted_in_totals_across_servers(self):
+        self.execute("UPDATE server_configs SET count_in_global_profiles = FALSE WHERE guild_id = %s", (SECOND,))
+
+        self.assertIn((3, 6, 5, 5, 1, 3, 30), self.totals())
+
+    def test_leaves_out_small_servers(self):
+        # Two fewer, so SECOND has one member fewer than it takes, counting member 1
+        self.execute("DELETE FROM hof_wrapped WHERE guild_id = %s AND user_id IN (1000, 1001)", (SECOND,))
+
+        self.assertIn((3, 6, 5, 5, 1, 3, 30), self.totals())
+
+    def test_leaves_out_opted_out_members_and_hidden_totals(self):
+        opt_out_repo.set_opted_out(self.connection, 1, True)
+        self.assertNotIn(5, [row[0] for row in self.totals()])
+
+        self.execute("INSERT INTO hidden_global_profile (user_id) VALUES (2)")
+        self.assertEqual([0], sorted({row[0] for row in self.totals()}))
+        self.assertEqual(dict.fromkeys(hof_wrapped_repo.GLOBAL_FIELDS, 0),
+                         hof_wrapped_repo.get_member_global_wrapped(self.connection, 2, version.WRAPPED_YEAR))
+
+    def test_reads_a_servers_fame_rates(self):
+        self.assertEqual([(3, 30), (4, 8)], sorted(hof_wrapped_repo.get_guild_fame_rates(
+            self.connection, FIRST, version.WRAPPED_YEAR)))
+
+
 if __name__ == "__main__":
     unittest.main()

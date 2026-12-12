@@ -16,11 +16,13 @@ comes from its message ID, so no message is fetched for the cards either. What t
 year's Wrapped, the server's board and the members just ahead and behind, is read from stored Wrapped rows when it is posted,
 so nothing new is stored for it.
 """
+import bisect
 import calendar
 import datetime
 import json
 import math
 import statistics
+import time
 from collections import Counter
 from dataclasses import dataclass, field
 
@@ -28,7 +30,7 @@ import discord
 
 import board_post
 import setup_check
-from repositories import hall_of_fame_message_repo, hof_wrapped_repo, opt_out_repo
+from repositories import global_profile_repo, hall_of_fame_message_repo, hof_wrapped_repo, opt_out_repo
 from translations import messages
 
 # Set by main at startup: lends a database connection, and opens a member's own Wrapped
@@ -57,11 +59,17 @@ LOYAL_VISITS = 3
 BAR_WIDTH = 10
 BAR_FILLED, BAR_EMPTY = "▰", "▱"
 # The month chart: a block per month, taller for more posts, a dot for none
-SPARK_LEVELS = "▁▂▃▄▅▆▇█"
-SPARK_NONE = "·"
-MONTH_INITIALS = "J F M A M J J A S O N D"
 # The fame rate's bars say how many times the server's rate it is from this many on
 FAME_TIMES_FROM = 2
+# A member is told their top percentage only up to this, since being in the bottom half is nothing to share
+TOP_PERCENT_UP_TO = 50
+# Everyone's totals across servers change only when Wrapped is made, so they are read once in this many seconds
+# rather than for every card
+GLOBAL_TOTALS_SECONDS = 3600
+# The key the fame rate is ranked under, next to the keys of user_ranks
+FAME_RATE = "fameRate"
+# The year, when the totals were read on the monotonic clock, and each number's totals, smallest first
+_global_totals: dict[int, tuple[float, dict[str, list]]] = {}
 
 
 @dataclass
@@ -161,6 +169,11 @@ class Walk:
     # The members just ahead and just behind in posts: their ID, posts and stored rank in posts
     rival: tuple[int, int, int | None] | None = None
     behind: tuple[int, int, int | None] | None = None
+    # Where the member's fame rate stands in the server: their place and how many members are ranked on it
+    fame_place: tuple[int, int] | None = None
+    # Where each of the member's numbers stands among everyone on Hall of Fame, keyed as user_ranks keys the ranks,
+    # and FAME_RATE: their place and how many are counted
+    global_places: dict[str, tuple[int, int]] = field(default_factory=dict)
 
 
 def load_walk(connection, row: dict) -> Walk:
@@ -180,7 +193,109 @@ def load_walk(connection, row: dict) -> Walk:
         board_posts=hof_wrapped_repo.count_wrapped_posts(connection, guild_id, year),
         rival=hof_wrapped_repo.find_member_ahead(connection, guild_id, year, rank) if rank else None,
         behind=hof_wrapped_repo.find_member_behind(connection, guild_id, year, rank) if rank else None,
+        fame_place=fame_place(connection, row),
+        global_places=global_places(connection, user_id, year),
     )
+
+
+def rate(posts: int, messages_sent: int) -> float | None:
+    """The share of a member's messages that reached the board, to rank them on, None where fame_rate has none"""
+    return posts / messages_sent if fame_rate(posts, messages_sent) is not None else None
+
+
+def place_among(values: list, own) -> tuple[int, int]:
+    """
+    Where a value stands among values sorted smallest first: its place, shared with every value level with it, and
+    how many are counted. The value need not be among them, since kept totals can be older than the member's own
+    """
+    place = len(values) - bisect.bisect_right(values, own) + 1
+    return place, max(len(values), place)
+
+
+def fame_place(connection, row: dict) -> tuple[int, int] | None:
+    """Where the member's fame rate stands among the server's members whose messages were counted"""
+    own = rate(row.get("hof_message_posts") or 0, row.get("messages_sent"))
+    if own is None:
+        return None
+    rates = sorted(value for value in (rate(posts, messages_sent) for posts, messages_sent
+                                       in hof_wrapped_repo.get_guild_fame_rates(connection, row["guild_id"], row["year"]))
+                   if value is not None)
+    return place_among(rates, own)
+
+
+def global_totals(connection, year: int) -> dict[str, list]:
+    """
+    Everyone's numbers in the year across servers, each sorted smallest first and leaving out members with none
+    of it, read at most once in GLOBAL_TOTALS_SECONDS
+    """
+    now = time.monotonic()
+    cached = _global_totals.get(year)
+    if cached is not None and now - cached[0] < GLOBAL_TOTALS_SECONDS:
+        return cached[1]
+    fields = list(hof_wrapped_repo.GLOBAL_FIELDS)
+    rows = hof_wrapped_repo.get_global_wrapped_totals(connection, year)
+    totals = {key: sorted(row[index] for row in rows if row[index] > 0)
+              for index, key in enumerate(fields) if key in messages.WRAPPED_RANK_LABELS}
+    posts, sent = fields.index("famePosts"), fields.index("messagesSent")
+    totals[FAME_RATE] = sorted(value for value in (rate(row[posts], row[sent]) for row in rows) if value is not None)
+    _global_totals[year] = (now, totals)
+    return totals
+
+
+def global_places(connection, user_id: int, year: int) -> dict[str, tuple[int, int]]:
+    """
+    Where each of a member's numbers in the year stands among everyone on Hall of Fame. Empty for a member who hid
+    their totals across servers, as their profile is, and without the numbers they have none of
+    """
+    if global_profile_repo.is_hidden(connection, user_id):
+        return {}
+    own = hof_wrapped_repo.get_member_global_wrapped(connection, user_id, year)
+    if not any(own.values()):
+        return {}
+    totals = global_totals(connection, year)
+    places = {key: place_among(totals[key], own[key]) for key in messages.WRAPPED_RANK_LABELS if own.get(key)}
+    own_rate = rate(own["famePosts"], own["messagesSent"])
+    if own_rate is not None:
+        places[FAME_RATE] = place_among(totals[FAME_RATE], own_rate)
+    return places
+
+
+def top_percent(place: int | None, count: int) -> str | None:
+    """
+    A place as a top percentage, rounded up so it never flatters: "2%", or to a tenth under one percent, such as
+    "0.4%". None outside the top half, or without a place
+    """
+    if not place or not count or 100 * place > TOP_PERCENT_UP_TO * count:
+        return None
+    # In whole numbers, so 3 in 1,000 stays 0.3% rather than gaining a tenth in floating point
+    tenths = -(-1000 * place // count)
+    if tenths < 10:
+        return f"0.{tenths}%"
+    return f"{-(-100 * place // count)}%"
+
+
+def rank_line(rank: int, label: str, members: int, worldwide: tuple[int, int] | None) -> str:
+    """One number's rank, then its top percentage in the server and worldwide, each left out outside the top half"""
+    parts = [messages.WRAPPED_RANK_LINE.format(rank=rank, label=label)]
+    here = top_percent(rank, members)
+    if here is not None:
+        parts.append(messages.WRAPPED_RANK_HERE.format(percent=here))
+    everyone = top_percent(*worldwide) if worldwide else None
+    if everyone is not None:
+        parts.append(messages.WRAPPED_RANK_WORLDWIDE.format(percent=everyone))
+    return " · ".join(parts)
+
+
+def rank_lines(summary: Summary, walk: Walk) -> list[str]:
+    """The fame rate's rank, then every rank the member holds, one line each"""
+    lines = []
+    if walk.fame_place:
+        place, ranked = walk.fame_place
+        lines.append(rank_line(place, messages.WRAPPED_RANK_FAME, ranked, walk.global_places.get(FAME_RATE)))
+    for key, label in messages.WRAPPED_RANK_LABELS.items():
+        if summary.ranks.get(key):
+            lines.append(rank_line(summary.ranks[key], label, summary.members, walk.global_places.get(key)))
+    return lines
 
 
 def posts_rank(user_ranks) -> int | None:
@@ -525,15 +640,18 @@ def ladder_lines(summary: Summary, walk: Walk, name: str) -> list[str]:
 
 
 def ranks_lines(summary: Summary, walk: Walk, name: str) -> list[str]:
-    """Every rank the member holds as chips, then where they stand among the members around them"""
-    chips = [messages.WRAPPED_RANK_CHIP.format(rank=summary.ranks[key], label=label)
-             for key, label in messages.WRAPPED_RANK_LABELS.items() if summary.ranks.get(key)]
+    """
+    Every rank the member holds, one line each with its top percentage in the server and worldwide, then where
+    they stand among the members around them
+    """
+    ranks = rank_lines(summary, walk)
     ladder = ladder_lines(summary, walk, name)
-    if not chips and not ladder:
+    if not ranks and not ladder:
         return []
-    lines = [messages.WRAPPED_WALK_RANKS]
-    if chips:
-        lines.append("  ".join(chips))
+    lines = [messages.WRAPPED_WALK_RANKS] + ranks
+    if ranks and ladder:
+        # A blank line, so the ladder's ranks do not run on from the member's own
+        lines.append("")
     return lines + ladder
 
 
@@ -551,15 +669,19 @@ def places_lines(summary: Summary) -> list[str]:
 
 
 def month_chart(dated: list[dict]) -> str:
-    """The year's posts a block per month in a code block, taller for more, with the months' initials below"""
+    """
+    The year's posts a line per month, from the first month with a post to the last, each with a bar like the fans'.
+    Bars, not columns over the months' initials: the column blocks are seldom in Discord's code font, so they come
+    from a wider one and drift off their months, while bars of the same length start and end level
+    """
     per_month = Counter(post["written"].month for post in dated)
     top = max(per_month.values())
-    blocks = []
-    for month in range(1, 13):
+    lines = []
+    for month in range(min(per_month), max(per_month) + 1):
         count = per_month.get(month, 0)
-        level = math.ceil(len(SPARK_LEVELS) * count / top)
-        blocks.append(SPARK_LEVELS[level - 1] if count else SPARK_NONE)
-    return "```\n" + " ".join(blocks) + "\n" + MONTH_INITIALS + "\n```"
+        lines.append(messages.WRAPPED_MONTH_LINE.format(month=calendar.month_abbr[month], bar=bar(count, top),
+                                                        count=count or "").rstrip())
+    return "\n".join(lines)
 
 
 def hour_timestamp(hour: int, year: int) -> str:

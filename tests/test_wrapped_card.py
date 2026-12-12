@@ -284,14 +284,32 @@ class WalkCardTests(unittest.TestCase):
         self.assertIn(messages.WRAPPED_WALK_CHANNELS.format(count=2, channels="<#100> 4 · <#101> 2"), text)
         self.assertIn(messages.WRAPPED_WALK_EMOJIS.format(emojis="💀 9 · 🔥 3"), text)
 
-    def test_ranks_as_chips_then_the_ladder(self):
+    def test_ranks_one_line_each_then_the_ladder(self):
+        """#2 of 9 in the server is the top 23%; the ladder follows after a blank line"""
         text = texts(self.card(walk(), user_ranks=json.dumps({"hallOfFameMessagePosts": 2, "usersFans": 1})))
 
         self.assertIn("### Ranks\n"
-                      "`#2` posts  `#1` received\n"
+                      "`#2` posts · top 23% here\n"
+                      "`#1` received · top 12% here\n"
+                      "\n"
                       "`#1` <@55> 9 posts · rival, 3 posts ahead\n"
                       "`#2` **Mia · 6 posts**\n"
                       "`#3` <@56> 4 posts", text)
+
+    def test_each_rank_has_its_top_percentage_here_and_worldwide(self):
+        text = texts(self.card(walk(fame_place=(1, 7), global_places={"fameRate": (10, 1000),
+                                                                      "hallOfFameMessagePosts": (4, 1000)})))
+
+        self.assertIn("### Ranks\n"
+                      "`#1` fame rate · top 15% here · top 1% worldwide\n"
+                      "`#2` posts · top 23% here · top 0.4% worldwide\n", text)
+
+    def test_no_top_percentage_from_the_bottom_half(self):
+        text = texts(self.card(walk(global_places={"hallOfFameMessagePosts": (900, 1000)}),
+                               user_ranks=json.dumps({"hallOfFameMessagePosts": 8})))
+
+        self.assertIn("`#8` posts\n", text)
+        self.assertNotIn("top ", text)
 
     def test_a_neighbour_stored_without_a_rank_has_an_arrow(self):
         text = texts(self.card(walk(rival=(55, 7, None), behind=(56, 1, None))))
@@ -315,8 +333,7 @@ class WalkCardTests(unittest.TestCase):
         """Three posts in March of the year, at 20:00 UTC; the 2024 post is not counted"""
         text = texts(self.card(walk()))
 
-        self.assertIn(messages.WRAPPED_WALK_LIGHTS + "\n```\n· · █ · · · · · · · · ·\n"
-                      + wrapped_card.MONTH_INITIALS + "\n```", text)
+        self.assertIn(messages.WRAPPED_WALK_LIGHTS + "\n`Mar` `▰▰▰▰▰▰▰▰▰▰` 3\n", text)
         self.assertIn(" · ".join([messages.WRAPPED_WALK_BUSIEST.format(month="March", posts=3), "Fridays",
                                   messages.WRAPPED_WALK_HOUR.format(time=wrapped_card.hour_timestamp(20, YEAR)),
                                   messages.WRAPPED_WALK_RUN.format(days="3 days")]), text)
@@ -436,12 +453,22 @@ class BarTests(unittest.TestCase):
         self.assertEqual("▱" * wrapped_card.BAR_WIDTH, wrapped_card.bar(0, 5))
         self.assertEqual("▱" * wrapped_card.BAR_WIDTH, wrapped_card.bar(3, 0))
 
-    def test_the_month_chart_is_taller_for_more_posts(self):
+    def test_the_month_chart_has_longer_bars_for_more_posts(self):
+        """From January to December, the months between with empty bars"""
         dated = [{"written": at(month, day)} for month, day in ((1, 1), (1, 2), (1, 3), (1, 4), (6, 1), (12, 1),
                                                                 (12, 2))]
 
-        self.assertEqual("```\n█ · · · · ▂ · · · · · ▄\n" + wrapped_card.MONTH_INITIALS + "\n```",
-                         wrapped_card.month_chart(dated))
+        self.assertEqual(["`Jan` `▰▰▰▰▰▰▰▰▰▰` 4", "`Feb` `▱▱▱▱▱▱▱▱▱▱`", "`Mar` `▱▱▱▱▱▱▱▱▱▱`",
+                          "`Apr` `▱▱▱▱▱▱▱▱▱▱`", "`May` `▱▱▱▱▱▱▱▱▱▱`", "`Jun` `▰▰▱▱▱▱▱▱▱▱` 1",
+                          "`Jul` `▱▱▱▱▱▱▱▱▱▱`", "`Aug` `▱▱▱▱▱▱▱▱▱▱`", "`Sep` `▱▱▱▱▱▱▱▱▱▱`",
+                          "`Oct` `▱▱▱▱▱▱▱▱▱▱`", "`Nov` `▱▱▱▱▱▱▱▱▱▱`", "`Dec` `▰▰▰▰▰▱▱▱▱▱` 2"],
+                         wrapped_card.month_chart(dated).split("\n"))
+
+    def test_the_month_chart_runs_from_the_first_month_with_a_post_to_the_last(self):
+        dated = [{"written": at(month, 1)} for month in (4, 6, 6)]
+
+        self.assertEqual(["`Apr` `▰▰▰▰▰▱▱▱▱▱` 1", "`May` `▱▱▱▱▱▱▱▱▱▱`", "`Jun` `▰▰▰▰▰▰▰▰▰▰` 2"],
+                         wrapped_card.month_chart(dated).split("\n"))
 
     def test_the_hour_is_a_discord_timestamp(self):
         self.assertEqual(timestamp(datetime.datetime(YEAR, 12, 1, 23, tzinfo=datetime.timezone.utc), "t"),
@@ -490,6 +517,9 @@ class WalkFactTests(unittest.TestCase):
         self.assertIsNone(summary().co_star)
 
 
+PLACES = {"hallOfFameMessagePosts": (4, 1000)}
+
+
 class LoadWalkTests(unittest.TestCase):
     def load(self, last_year=None, **row):
         asked = {}
@@ -508,7 +538,9 @@ class LoadWalkTests(unittest.TestCase):
                                   lambda *_args: WALK_POSTS), \
                 mock.patch.object(wrapped_card.hof_wrapped_repo, "count_wrapped_posts", lambda *_args: 100), \
                 mock.patch.object(wrapped_card.hof_wrapped_repo, "find_member_ahead", ahead), \
-                mock.patch.object(wrapped_card.hof_wrapped_repo, "find_member_behind", behind):
+                mock.patch.object(wrapped_card.hof_wrapped_repo, "find_member_behind", behind), \
+                mock.patch.object(wrapped_card, "fame_place", lambda _connection, _row: (3, 7)), \
+                mock.patch.object(wrapped_card, "global_places", lambda _connection, _user, _year: PLACES):
             loaded = wrapped_card.load_walk(object(), wrapped_row(**row))
         return loaded, asked
 
@@ -517,7 +549,8 @@ class LoadWalkTests(unittest.TestCase):
                                              "user_ranks": json.dumps({"hallOfFameMessagePosts": 7})})
 
         self.assertEqual(wrapped_card.Walk(posts=WALK_POSTS, last_year_posts=4, last_year_rank=7, board_posts=100,
-                                           rival=(55, 9, 1), behind=(56, 4, 3)), loaded)
+                                           rival=(55, 9, 1), behind=(56, 4, 3), fame_place=(3, 7),
+                                           global_places=PLACES), loaded)
         # By the member's stored rank, so members level on posts stay on the rungs next to them
         self.assertEqual((GUILD_ID, YEAR, 2), asked["ahead"])
         self.assertEqual((GUILD_ID, YEAR, 2), asked["behind"])
@@ -541,6 +574,103 @@ class LoadWalkTests(unittest.TestCase):
                 self.assertIsNone(loaded.rival)
                 self.assertIsNone(loaded.behind)
                 self.assertEqual({}, asked)
+
+
+class TopPercentTests(unittest.TestCase):
+    def test_rounded_up_to_whole_percents(self):
+        self.assertEqual("2%", wrapped_card.top_percent(2, 184))
+        self.assertEqual("1%", wrapped_card.top_percent(10, 1000))
+        self.assertEqual("50%", wrapped_card.top_percent(5, 10))
+
+    def test_to_a_tenth_under_one_percent(self):
+        """3 in 1,000 is 0.3%, which floating point would round up to 0.4%"""
+        self.assertEqual("0.3%", wrapped_card.top_percent(3, 1000))
+        self.assertEqual("0.4%", wrapped_card.top_percent(4, 1000))
+        self.assertEqual("0.1%", wrapped_card.top_percent(1, 100000))
+
+    def test_nothing_outside_the_top_half_or_without_a_place(self):
+        self.assertIsNone(wrapped_card.top_percent(6, 10))
+        self.assertIsNone(wrapped_card.top_percent(None, 10))
+        self.assertIsNone(wrapped_card.top_percent(1, 0))
+
+
+class FamePlaceTests(unittest.TestCase):
+    def place(self, rates, **row):
+        with mock.patch.object(wrapped_card.hof_wrapped_repo, "get_guild_fame_rates", lambda *_args: rates):
+            return wrapped_card.fame_place(object(), wrapped_row(**row))
+
+    def test_place_among_the_servers_counted_members(self):
+        """Mia's 6 in 1,200 is 1 in 200: behind 1 in 10, level with 1 in 200, ahead of 1 in 1,000"""
+        self.assertEqual((2, 4), self.place([(10, 100), (6, 1200), (2, 400), (1, 1000)]))
+
+    def test_none_without_counted_messages(self):
+        self.assertIsNone(self.place([(10, 100)], messages_sent=None))
+        self.assertIsNone(self.place([(10, 100)], hof_message_posts=0))
+
+    def test_rates_with_no_rate_are_left_out(self):
+        """More posts than counted messages has no true rate, as fame_rate says"""
+        self.assertEqual((1, 1), self.place([(6, 1200), (50, 10)]))
+
+
+GLOBAL_ROWS = [
+    # posts, received, given, emojis, channels, posts with counted messages, messages
+    (1, 10, 0, 0, 1, 1, 100),
+    (1, 30, 4, 4, 1, 1, 10),
+    (2, 20, 8, 8, 2, 0, 0),
+    (5, 0, 2, 2, 3, 5, 500),
+    (9, 50, 1, 1, 2, 9, 3),
+]
+
+
+class GlobalPlacesTests(unittest.TestCase):
+    def setUp(self):
+        wrapped_card._global_totals.clear()
+        self.addCleanup(wrapped_card._global_totals.clear)
+        self.reads = 0
+
+    def places(self, own, hidden=False, now=100.0):
+        def totals(_connection, _year):
+            self.reads += 1
+            return list(GLOBAL_ROWS)
+
+        own = dict(zip(wrapped_card.hof_wrapped_repo.GLOBAL_FIELDS, own))
+        with mock.patch.object(wrapped_card.global_profile_repo, "is_hidden", lambda *_args: hidden), \
+                mock.patch.object(wrapped_card.hof_wrapped_repo, "get_member_global_wrapped", lambda *_args: own), \
+                mock.patch.object(wrapped_card.hof_wrapped_repo, "get_global_wrapped_totals", totals), \
+                mock.patch.object(wrapped_card.time, "monotonic", lambda: now):
+            return wrapped_card.global_places(object(), USER_ID, YEAR)
+
+    def test_every_number_placed_among_members_with_some_of_it(self):
+        """5 posts, 20 received, 2 given, 3 channels, 1 in 10; 9 posts in 3 messages has no rate to rank"""
+        self.assertEqual({"hallOfFameMessagePosts": (2, 5), "usersFans": (3, 4), "fanOfUsers": (3, 4),
+                          "mostUsedEmojis": (3, 4), "mostUsedChannels": (1, 5), "fameRate": (1, 3)},
+                         self.places((5, 20, 2, 2, 3, 5, 50)))
+
+    def test_members_level_share_the_better_place(self):
+        self.assertEqual((4, 5), self.places((1, 10, 0, 0, 1, 1, 100))["hallOfFameMessagePosts"])
+
+    def test_nothing_for_a_number_the_member_has_none_of(self):
+        places = self.places((1, 10, 0, 0, 1, 0, 0))
+
+        self.assertNotIn("fanOfUsers", places)
+        self.assertNotIn("fameRate", places)
+
+    def test_none_for_a_member_who_hid_their_totals_or_has_nothing_that_counts(self):
+        self.assertEqual({}, self.places((5, 1, 1, 1, 1, 5, 50), hidden=True))
+        self.assertEqual({}, self.places((0,) * 7))
+        self.assertEqual(0, self.reads, "everyone's totals are not read for them")
+
+    def test_a_member_newer_than_the_kept_totals_still_has_a_place(self):
+        self.assertEqual((1, 5), self.places((12, 0, 0, 0, 0, 0, 0))["hallOfFameMessagePosts"])
+
+    def test_everyones_totals_are_read_once_an_hour(self):
+        own = (5, 1, 1, 1, 1, 5, 50)
+        self.places(own, now=100.0)
+        self.places(own, now=100.0 + wrapped_card.GLOBAL_TOTALS_SECONDS - 1)
+        self.assertEqual(1, self.reads)
+
+        self.places(own, now=100.0 + wrapped_card.GLOBAL_TOTALS_SECONDS)
+        self.assertEqual(2, self.reads)
 
 
 class SendWrappedTests(unittest.IsolatedAsyncioTestCase):

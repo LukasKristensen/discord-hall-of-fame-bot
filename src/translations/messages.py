@@ -422,6 +422,8 @@ WRAPPED_NOTE_SAME_RANK = "same rank as {year}"
 WRAPPED_NOTE_WAIT = "{time} is a typical post's wait"
 # A bar in inline code, then the count and who it is
 WRAPPED_BAR_LINE = "`{bar}` {count} {member}"
+# A month's posts in the chart of the year
+WRAPPED_MONTH_LINE = "`{month}` `{bar}` {count}"
 WRAPPED_WALK_FANS = "### Fans who stopped to look"
 WRAPPED_WALK_LOYAL = "-# loyal fans {count} · came back 3+ times"
 WRAPPED_WALK_FAN_OF = "### Stars {name} visited"
@@ -429,7 +431,11 @@ WRAPPED_WALK_CO_STAR = "-# co-star {member} · {received} in, {given} out"
 WRAPPED_WALK_CHANNELS = "**Neighbourhoods ({count})** · {channels}"
 WRAPPED_WALK_EMOJIS = "**Signature** · {emojis}"
 WRAPPED_WALK_RANKS = "### Ranks"
-WRAPPED_RANK_CHIP = "`#{rank}` {label}"
+WRAPPED_RANK_LINE = "`#{rank}` {label}"
+# Where the number stands that year, among the server's members and among everyone on Hall of Fame
+WRAPPED_RANK_HERE = "top {percent} here"
+WRAPPED_RANK_WORLDWIDE = "top {percent} worldwide"
+WRAPPED_RANK_FAME = "fame rate"
 # The ranks ladder: the member just ahead, the member, the member just behind
 WRAPPED_LADDER_OTHER = "`{rank}` {member} {posts}"
 WRAPPED_LADDER_OWN = "`{rank}` **{name} · {posts}**"

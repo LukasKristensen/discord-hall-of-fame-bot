@@ -5,8 +5,9 @@ The card shows totals only. No server name, server ID or message content ever le
 a card shown in one server says nothing about which other servers the member is in.
 
 Every post counts, so the global numbers are the sum of the member's profiles in each server. A server
-made for one person can pad them, but nothing is ranked or rewarded on them yet. Filter out small
-servers and posts here if a global leaderboard or percentile is ever added.
+made for one person can pad them, but nothing is ranked or rewarded on them here. The one place a
+member is ranked among everyone, the top percentages on their Wrapped, leaves out small servers in
+hof_wrapped_repo.get_global_wrapped_totals; do the same if a global leaderboard is ever added.
 """
 
 

@@ -133,6 +133,90 @@ def count_wrapped_posts(connection, guild_id, year) -> int:
     return int(row[0]) if row else 0
 
 
+# A server with fewer members in its Wrapped than this is left out of the totals across servers, so a server made
+# for one person cannot lift a member's place among everyone on Hall of Fame
+GLOBAL_MIN_SERVER_MEMBERS = 10
+
+
+def _json_object(column: str) -> str:
+    """A Wrapped column holding a JSON object, as jsonb, or an empty object when it holds anything else"""
+    return f"(CASE WHEN hof_wrapped.{column} LIKE '{{%%' THEN hof_wrapped.{column}::jsonb ELSE '{{}}'::jsonb END)"
+
+
+# What one Wrapped row adds to each number a member is ranked on, keyed as user_ranks keys the ranks, then the
+# posts and messages behind the fame rate, counted only where the messages were
+GLOBAL_FIELDS = {
+    "hallOfFameMessagePosts": "hof_wrapped.hof_message_posts",
+    "usersFans": f"(SELECT SUM(value::numeric) FROM jsonb_each_text({_json_object('users_fans')}))",
+    "fanOfUsers": f"(SELECT SUM(value::numeric) FROM jsonb_each_text({_json_object('fan_of_users')}))",
+    "mostUsedEmojis": f"(SELECT SUM(value::numeric) FROM jsonb_each_text({_json_object('most_used_emojis')}))",
+    "mostUsedChannels": f"(SELECT COUNT(*) FROM jsonb_object_keys({_json_object('most_used_channels')}))",
+    "famePosts": "CASE WHEN hof_wrapped.messages_sent IS NOT NULL THEN hof_wrapped.hof_message_posts END",
+    "messagesSent": "hof_wrapped.messages_sent",
+}
+
+# Each member's numbers, added up from the Wrapped rows that count across servers: servers whose admins count them in
+# totals across servers and with enough members in their Wrapped, and members who neither asked not to be featured
+# nor hid their totals across servers. MEMBER narrows it to one member
+_GLOBAL_TOTALS = f"""
+    SELECT {", ".join(f"COALESCE(SUM({field}), 0)" for field in GLOBAL_FIELDS)}
+    FROM (
+        SELECT hof_wrapped.user_id, {", ".join(f"{value} AS {field}" for field, value in GLOBAL_FIELDS.items())}
+        FROM hof_wrapped
+        JOIN server_configs ON server_configs.guild_id = hof_wrapped.guild_id
+         AND COALESCE(server_configs.count_in_global_profiles, TRUE)
+        WHERE hof_wrapped.year = %(year)s MEMBER
+          AND hof_wrapped.guild_id IN (SELECT guild_id FROM hof_wrapped WHERE year = %(year)s
+                                       GROUP BY guild_id HAVING COUNT(*) >= %(min_members)s)
+          AND NOT EXISTS (SELECT 1 FROM opted_out_member WHERE opted_out_member.user_id = hof_wrapped.user_id)
+          AND NOT EXISTS (SELECT 1 FROM hidden_global_profile
+                          WHERE hidden_global_profile.user_id = hof_wrapped.user_id)
+    ) AS counted
+"""
+
+
+def get_global_wrapped_totals(connection, year) -> list[tuple[int, ...]]:
+    """
+    Every member's Wrapped numbers in a year added up across the servers that count, for where a member stands
+    among everyone on Hall of Fame. Only the numbers are returned, never who they belong to
+    :return: One tuple a member, in the order of GLOBAL_FIELDS
+    """
+    cursor = connection.cursor()
+    cursor.execute(_GLOBAL_TOTALS.replace("MEMBER", "") + " GROUP BY counted.user_id",
+                   {"year": year, "min_members": GLOBAL_MIN_SERVER_MEMBERS})
+    totals = [tuple(int(value) for value in row) for row in cursor.fetchall()]
+    cursor.close()
+    return totals
+
+
+def get_member_global_wrapped(connection, user_id, year) -> dict:
+    """One member's Wrapped numbers in a year added up across the servers that count, all 0 when none count"""
+    cursor = connection.cursor()
+    cursor.execute(_GLOBAL_TOTALS.replace("MEMBER", "AND hof_wrapped.user_id = %(user_id)s"),
+                   {"year": year, "min_members": GLOBAL_MIN_SERVER_MEMBERS, "user_id": user_id})
+    row = cursor.fetchone() or ()
+    cursor.close()
+    return {field: int(row[index]) if index < len(row) and row[index] is not None else 0
+            for index, field in enumerate(GLOBAL_FIELDS)}
+
+
+def get_guild_fame_rates(connection, guild_id, year) -> list[tuple[int, int]]:
+    """
+    The posts and counted messages of every member in a server's Wrapped whose messages were counted and who has a
+    post, for where a member's fame rate stands in the server. Members who asked not to be featured are left out
+    """
+    cursor = connection.cursor()
+    cursor.execute("""
+        SELECT hof_message_posts, messages_sent
+        FROM hof_wrapped
+        WHERE guild_id = %s AND year = %s AND messages_sent IS NOT NULL AND hof_message_posts > 0
+          AND NOT EXISTS (SELECT 1 FROM opted_out_member WHERE opted_out_member.user_id = hof_wrapped.user_id)
+    """, (guild_id, year))
+    rates = [(int(posts), int(messages_sent)) for posts, messages_sent in cursor.fetchall()]
+    cursor.close()
+    return rates
+
+
 def _neighbour(connection, guild_id, year, rank: int, ahead: bool) -> tuple[int, int, int] | None:
     """
     The member next to a rank in posts, as Wrapped stored it. Ranks were given one after another, so members with
