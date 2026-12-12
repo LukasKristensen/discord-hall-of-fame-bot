@@ -621,6 +621,12 @@ async def post_hall_of_fame_message(message: discord.Message, bot: discord.Clien
                     hall_of_fame_message_repo.delete_hall_of_fame_message(connection, int(message.guild.id),
                                                                           int(message.channel.id), int(message.id))
                     opted_out_meanwhile = True
+    except asyncio.TimeoutError:
+        # No connection came free in time to store it. The post goes, so the board never shows one the
+        # database does not know about, but the wait is not a failure to post: it goes on to
+        # handle_raw_reaction, the one place a reaction dropped for want of a connection is handled
+        await hall_of_fame_message.delete()
+        raise
     except Exception as e:
         await hall_of_fame_message.delete()
         await logging(bot, e, message.guild.id, log_level=log_type.CRITICAL)

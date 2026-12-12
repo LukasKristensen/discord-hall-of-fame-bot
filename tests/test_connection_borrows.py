@@ -19,6 +19,8 @@ from unittest import mock
 import discord
 
 import board_post
+import events
+import main
 import utils
 from repositories import hall_of_fame_message_repo, opt_out_repo
 from enums import calculation_method_type
@@ -47,11 +49,12 @@ class Ledger:
         self.calls_with_a_connection_out = []
         self.statements_without_a_connection = []
         self.fail_borrows_after_send = False
+        self.fail_every_borrow = False
 
     def borrow(self):
         @asynccontextmanager
         async def lend():
-            if self.fail_borrows_after_send and "send" in self.discord_calls:
+            if self.fail_every_borrow or (self.fail_borrows_after_send and "send" in self.discord_calls):
                 # What get_db_connection raises when it waited too long for a free connection
                 raise asyncio.TimeoutError()
             statements = []
@@ -406,12 +409,15 @@ class BorrowTests(ReactionPathTestCase):
         """Sent first so no row points at a missing post, and deleted again so no post lacks its row."""
         self.ledger.fail_borrows_after_send = True
 
-        await self.react()
+        with self.assertRaises(asyncio.TimeoutError):
+            await self.react()
 
         self.assertIsNone(self.row())
         self.assertIn("delete", self.ledger.discord_calls)
         self.assertEqual({}, self.board.messages)
         self.assertEqual(0, self.ledger.held)
+        # The wait is handled where every dropped reaction is, not paged as a failure to post
+        self.assertEqual([], self.logged)
 
     async def test_a_reaction_that_only_updates_a_post_borrows_twice(self):
         """Once to read the post and the daily count, once to store the new count."""
@@ -434,6 +440,55 @@ class BorrowTests(ReactionPathTestCase):
 
         self.assertEqual([["find_hall_of_fame_message"]], self.ledger.borrows)
         self.assertIsNone(self.row())
+
+
+
+class ConnectionWaitTimeoutTests(ReactionPathTestCase):
+    """
+    A connection a reaction borrows partway through can fail to come free in time. handle_raw_reaction is
+    the one place that handles it, so the broad handlers below it must let it through.
+    """
+
+    def payload(self):
+        return types.SimpleNamespace(guild_id=GUILD_ID, channel_id=SOURCE_CHANNEL_ID, message_id=MESSAGE_ID,
+                                     message_author_id=AUTHOR_ID, user_id=5, member=None)
+
+    def install_handler(self):
+        for name, value in [("server_classes", {GUILD_ID: self.server}), ("bot", self.bot),
+                            ("borrow_connection", self.ledger.borrow),
+                            ("message_locks", main.concurrency.KeyedLocks()),
+                            ("server_reaction_slots", main.concurrency.KeyedSlots(main.reaction_connections_per_server))]:
+            patcher = mock.patch.object(main, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    async def test_a_timeout_in_the_reaction_event_is_not_reported_there(self):
+        self.ledger.fail_every_borrow = True
+
+        with self.assertRaises(asyncio.TimeoutError):
+            await events.on_raw_reaction(self.payload(), self.bot, self.ledger.borrow, self.server)
+
+        self.assertFalse(any(entry.startswith("Error in reaction event") for entry in self.logged))
+
+    async def test_a_timeout_reading_the_message_reaches_handle_raw_reaction(self):
+        self.install_handler()
+        self.ledger.fail_every_borrow = True
+
+        await main.handle_raw_reaction(self.payload(), "on_raw_reaction_add")
+
+        self.assertEqual(["Error in on_raw_reaction_add: "], self.logged)
+        self.assertEqual(0, main.server_reaction_slots.active_keys())
+
+    async def test_a_timeout_storing_a_new_post_reaches_handle_raw_reaction(self):
+        self.install_handler()
+        self.ledger.fail_borrows_after_send = True
+
+        await main.handle_raw_reaction(self.payload(), "on_raw_reaction_add")
+
+        self.assertEqual({}, self.board.messages)
+        self.assertIsNone(self.row())
+        self.assertEqual(["Error in on_raw_reaction_add: "], self.logged)
+        self.assertEqual(0, self.ledger.held)
 
 
 if __name__ == "__main__":

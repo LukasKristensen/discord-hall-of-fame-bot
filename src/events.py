@@ -129,6 +129,10 @@ async def on_raw_reaction(message: discord.RawReactionActionEvent, bot: discord.
 
     try:
         await utils.validate_message(message, bot, borrow_connection, server_config)
+    except asyncio.TimeoutError:
+        # A connection borrowed partway through the reaction did not come free in time. handle_raw_reaction
+        # handles that for every reaction alike, so it is not reported here as an error in the reaction
+        raise
     except Exception as e:
         # A message that has been deleted since it was reacted to is ordinary, and reporting it
         # would bury everything else
