@@ -25,7 +25,7 @@ described here. Contact: githublukas@gmail.com, or the
   servers. If you add the bot to your own account, you can also show your own profile in DMs and in servers
   without the bot, where it shows these totals alone. Nobody else can look you up there. They are numbers only, never a server name, server ID or message content. If you hide them
   with the button on `/my_data`, your user ID is stored with the date you hid them. Server admins can leave
-  their server out of everyone's totals with `/count_in_global_profiles`.
+  their server out of everyone's totals in `/config`.
   Your Wrapped also shows where each of your Wrapped numbers that year (posts, reactions received and
   given, emojis, channels and the share of your messages featured) places you among every member counted
   in these totals, as a top percentage, worked out from servers with at least ten members in their
