@@ -64,11 +64,13 @@ connection_slots = asyncio.Semaphore(database_pool_size)
 # without limit; giving up is still visible in the log, where waiting quietly would not be
 connection_wait_timeout_seconds = 30
 
-# How many of those connections one server's reactions may hold at once. A reaction keeps its
-# connection while Discord makes it wait out a rate limit, so a busy server being rate-limited used
-# to hold all of them, and every other server's reactions were dropped waiting (8 December 2026, for
-# 17 minutes). With a share each, a rate-limited server only slows its own reactions. Reactions on
-# the same message already run one at a time, so this caps a server's different messages in flight
+# How many of one server's reactions may be handled at once. A reaction used to keep its connection
+# while Discord made it wait out a rate limit, so a busy server being rate-limited held all of them,
+# and every other server's reactions were dropped waiting (8 December 2026, for 17 minutes). A reaction
+# now borrows a connection only for each group of statements and gives it back before calling Discord,
+# which is what keeps a slow server off the pool. This stays as a safety net: should a connection ever
+# be held across a Discord call again, one server can still take at most this many. Reactions on the
+# same message already run one at a time, so this caps a server's different messages in flight
 reaction_connections_per_server = 4
 
 
@@ -286,6 +288,14 @@ async def update_setting(interaction: discord.Interaction, parameter: str, value
 def plural(count: int) -> str:
     return "" if count == 1 else "s"
 
+def borrow_connection():
+    """
+    Lend a connection from the pool for one group of statements, as an async context manager. Passed to code
+    that calls Discord between its statements, so it holds a connection only while those statements run
+    """
+    return get_db_connection(connection_pool)
+
+
 @asynccontextmanager
 async def get_db_connection(connection_pool):
     """
@@ -394,7 +404,7 @@ async def daily_task():
     try:
         async with get_db_connection(connection_pool) as connection:
             await events.daily_task(bot, connection, server_classes, dev_test,
-                                    borrow_connection=lambda: get_db_connection(connection_pool))
+                                    borrow_connection=borrow_connection)
 
             # Run snapshot work in thread executor to avoid blocking the event loop
             await asyncio.to_thread(monthly_guild_snapshot.run_monthly_snapshot, connection, bot.guilds)
@@ -508,8 +518,9 @@ async def handle_raw_reaction(payload: discord.RawReactionActionEvent, event_nam
             # The server's share is taken before a connection, so reactions queued behind a slow server
             # wait here, holding nothing the other servers need
             async with server_reaction_slots.acquire(payload.guild_id, timeout=connection_wait_timeout_seconds):
-                async with get_db_connection(connection_pool) as connection:
-                    await events.on_raw_reaction(payload, bot, connection, server_class)
+                # A connection is borrowed for each group of statements and given back before Discord is
+                # called, so a reaction Discord makes wait holds none while it waits
+                await events.on_raw_reaction(payload, bot, borrow_connection, server_class)
         except concurrency.SlotWaitTimeout:
             # Only this server's reactions are held up, most likely by Discord rate-limiting it, so it
             # is an ordinary error rather than a page about the database

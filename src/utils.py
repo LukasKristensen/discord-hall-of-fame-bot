@@ -2,7 +2,7 @@ import discord
 import datetime
 from datetime import timezone
 import asyncio
-from contextlib import contextmanager
+from contextlib import asynccontextmanager, contextmanager
 from message_reactions import filter_whitelisted_reactions, most_reacted_emoji, reaction_count
 from classes import server_class
 from enums import command_refs, log_type, calculation_method_type
@@ -15,7 +15,7 @@ import setup_check
 from board_post import (EXPLICIT_CONTENT, GORE_CONTENT, SELF_HARM_CONTENT, NO_MENTIONS, POST_REACTIONS_ID,
                         content_scan_flags, create_post_view, featured_body, fetch_reply_context, hidden_post_view,
                         is_components_v2, linked_image_url, post_media_limit, post_shows, posted_reactions_line,
-                        reactions_line, reply_context, truncate_content, walk_components)
+                        reaction_config_or_stored, reactions_line, reply_context, truncate_content, walk_components)
 
 daily_post_limit = 100
 duplicate_log_window_seconds = 600
@@ -168,13 +168,14 @@ def rule_blocking_post(source_message: discord.Message, db_message, server_confi
     return None
 
 
-async def validate_message(reaction_event: discord.RawReactionActionEvent, bot: discord.Client, connection,
+async def validate_message(reaction_event: discord.RawReactionActionEvent, bot: discord.Client, borrow_connection,
                            server_config: server_class.Server):
     """
     Check if the message is valid for posting based on the reaction count, date and origin of the message
     :param reaction_event: The raw reaction event that triggered the check
     :param bot: The Discord bot
-    :param connection: The database connection
+    :param borrow_connection: Lends a database connection for one step's statements. Each borrow is given
+        back before the next Discord call, so a server Discord makes wait holds no connection meanwhile
     :param server_config: The in memory configuration of the server the reaction happened in
     :return: None
     """
@@ -205,10 +206,15 @@ async def validate_message(reaction_event: discord.RawReactionActionEvent, bot: 
     source_message = await channel.fetch_message(message_id)
     if in_board and source_message.author.id == bot.user.id:
         return
-    db_message = hall_of_fame_message_repo.find_hall_of_fame_message(connection, guild_id, channel_id, message_id)
     target_channel = bot.get_channel(target_channel_id)
+    # Everything that decides whether the message is handled is read in one borrow: nothing in between
+    # waits, and the daily count is only read when no rule already stops the message
+    async with borrow_connection() as connection:
+        db_message = hall_of_fame_message_repo.find_hall_of_fame_message(connection, guild_id, channel_id, message_id)
+        rule = rule_blocking_post(source_message, db_message, server_config, board=target_channel)
+        at_daily_limit = (rule is None and target_channel is not None and
+                          hall_of_fame_message_repo.guild_message_count_today(connection, guild_id) >= daily_post_limit)
 
-    rule = rule_blocking_post(source_message, db_message, server_config, board=target_channel)
     if rule is not None:
         if rule in SAFETY_RULES and db_message and target_channel is not None:
             # Posted before the rule existed, or Discord flagged its media since. Hidden like a post below
@@ -221,7 +227,7 @@ async def validate_message(reaction_event: discord.RawReactionActionEvent, bot: 
         await report_missing_hall_of_fame_channel(bot, guild_id, target_channel_id)
         return
 
-    if hall_of_fame_message_repo.guild_message_count_today(connection, guild_id) >= daily_post_limit:
+    if at_daily_limit:
         # Every reaction lands here while the server is at its limit, so it is handled once a day. The
         # UTC day, since database sessions run in UTC and the limit counts from midnight UTC
         today = datetime.datetime.now(timezone.utc).date()
@@ -242,7 +248,7 @@ async def validate_message(reaction_event: discord.RawReactionActionEvent, bot: 
     reaction_config = server_config.reaction_config()
 
     # Gets the adjusted reaction count corrected for not accounting the author
-    corrected_reactions = await reaction_count(source_message, connection, reaction_config)
+    corrected_reactions = await reaction_count(source_message, None, reaction_config)
     if corrected_reactions < reaction_threshold:
         if hide_hof_post_below_threshold and db_message:
             await hide_post(db_message, bot, target_channel, source_message)
@@ -255,25 +261,26 @@ async def validate_message(reaction_event: discord.RawReactionActionEvent, bot: 
             # Not on this board: the board was moved since it was posted, or a moderator deleted the post. It
             # is not posted again, but its count is still stored, since the leaderboards and profiles read it.
             # The error used to end the reaction quietly, so these counts stopped for good
-            hall_of_fame_message_repo.update_field_for_message(connection, guild_id, channel_id, message_id,
-                                                              "reaction_count", corrected_reactions)
+            await store_reaction_count(borrow_connection, guild_id, channel_id, message_id, corrected_reactions)
             return
         if post_shows(message_to_update):
-            hall_of_fame_message_repo.update_field_for_message(connection, guild_id, channel_id, message_id, "reaction_count", corrected_reactions)
-            await update_reaction_counter(db_message, bot, target_channel_id, reaction_threshold, connection,
+            # Stored before the board is edited, so a failed or rate-limited edit still leaves the count the
+            # leaderboards and profiles read up to date. The next reaction brings the post itself up to date
+            await store_reaction_count(borrow_connection, guild_id, channel_id, message_id, corrected_reactions)
+            await update_reaction_counter(db_message, bot, target_channel_id, reaction_threshold, borrow_connection,
                                           source_message, corrected_reactions, reaction_config)
             return
         else:
             # The post was hidden and is now back over the threshold, so it is restored with its current
             # count, which the leaderboards and profiles read from the database. While edits to old posts are
             # paused it stays hidden, and so does its count, until a reaction after the pause restores it
-            restored = await show_post(message_to_update, source_message, reaction_threshold, connection,
+            restored = await show_post(message_to_update, source_message, reaction_threshold, borrow_connection,
                                        reaction_config, corrected_reactions, guild_id=guild_id)
             if not restored:
                 return
             if await recheck_shown_post(message_to_update, bot, target_channel, guild_id):
                 return
-            hall_of_fame_message_repo.update_field_for_message(connection, guild_id, channel_id, message_id, "reaction_count", corrected_reactions)
+            await store_reaction_count(borrow_connection, guild_id, channel_id, message_id, corrected_reactions)
             # The column is present and null for every post that is not a video, so the id itself
             # is what decides whether there is a link message to restore
             video_link_message_id = db_message.get("video_link_message_id")
@@ -282,7 +289,15 @@ async def validate_message(reaction_event: discord.RawReactionActionEvent, bot: 
                 video_link_message = await target_channel.fetch_message(int(video_link_message_id))
                 await edit_board_message(video_link_message, guild_id, content=message_attachment.url, embed=None)
             return
-    await post_hall_of_fame_message(source_message, bot, connection, target_channel_id, reaction_threshold, reaction_config)
+    await post_hall_of_fame_message(source_message, bot, borrow_connection, target_channel_id, reaction_threshold,
+                                    reaction_config)
+
+
+async def store_reaction_count(borrow_connection, guild_id, channel_id, message_id, count: int):
+    """Store a featured message's count, on a connection borrowed for that one write"""
+    async with borrow_connection() as connection:
+        hall_of_fame_message_repo.update_field_for_message(connection, guild_id, channel_id, message_id,
+                                                          "reaction_count", count)
 
 
 def old_message_edits_paused(guild_id, message, now=None) -> bool:
@@ -319,7 +334,7 @@ async def edit_board_message(message: discord.Message, guild_id, *, always: bool
 
 
 async def update_reaction_counter(db_message, bot: discord.Client, target_channel_id: int, reaction_threshold: int,
-                                  connection, discord_message: discord.Message, corrected_reactions: int = None,
+                                  borrow_connection, discord_message: discord.Message, corrected_reactions: int = None,
                                   config: dict = None):
     """
     Update the reaction counter of a message in the Hall of Fame
@@ -327,7 +342,7 @@ async def update_reaction_counter(db_message, bot: discord.Client, target_channe
     :param bot:
     :param target_channel_id:
     :param reaction_threshold:
-    :param connection:
+    :param borrow_connection: Lends a database connection for each lookup, given back before Discord is called
     :param discord_message:
     :param corrected_reactions: The already calculated reaction count, recalculated when not supplied
     :param config: The reaction related server configuration, fetched when not supplied
@@ -346,21 +361,23 @@ async def update_reaction_counter(db_message, bot: discord.Client, target_channe
     if old_message_edits_paused(guild_id, hall_of_fame_message):
         return
 
+    config = await reaction_config_or_stored(config, guild_id, borrow_connection)
     if not post_shows(hall_of_fame_message):
         # Post the message in the Hall of Fame channel if it was removed
-        if await show_post(hall_of_fame_message, discord_message, reaction_threshold, connection, config,
+        if await show_post(hall_of_fame_message, discord_message, reaction_threshold, borrow_connection, config,
                            corrected_reactions, guild_id=guild_id):
             await recheck_shown_post(hall_of_fame_message, bot, target_channel, guild_id)
         return
 
+    # With the config at hand, counting and picking the top emoji read nothing from the database
     if corrected_reactions is None:
-        corrected_reactions = await reaction_count(discord_message, connection, config)
+        corrected_reactions = await reaction_count(discord_message, None, config)
     if is_components_v2(hall_of_fame_message):
-        await update_post_view(hall_of_fame_message, discord_message, connection, config, corrected_reactions)
+        await update_post_view(hall_of_fame_message, discord_message, borrow_connection, config, corrected_reactions)
         return
 
     embed = hall_of_fame_message.embeds[0]
-    top_reaction = most_reacted_emoji(discord_message.reactions, guild_id, connection, config)
+    top_reaction = most_reacted_emoji(discord_message.reactions, guild_id, None, config)
     reactions_field_value = format_reactions_field_value(corrected_reactions, top_reaction)
 
     for i, field in enumerate(embed.fields):
@@ -382,15 +399,16 @@ async def update_reaction_counter(db_message, bot: discord.Client, target_channe
     await edit_board_message(hall_of_fame_message, guild_id, embed=embed)
 
 
-async def update_post_view(post, message: discord.Message, connection, config: dict, counted: int):
+async def update_post_view(post, message: discord.Message, borrow_connection, config: dict, counted: int):
     """
     Bring a Components V2 post's counts up to date. The new reactions line is compared with the one shown
     first, so a reaction that changes nothing costs no edit and no fetch of the message replied to
     """
-    config = config if config is not None else server_config_repo.get_reaction_config(connection, message.guild.id)
+    config = await reaction_config_or_stored(config, message.guild.id, borrow_connection)
     if posted_reactions_line(post) == reactions_line(message, config, counted):
         return
-    await edit_board_message(post, message.guild.id, view=await create_post_view(message, connection, config, counted),
+    await edit_board_message(post, message.guild.id,
+                             view=await create_post_view(message, borrow_connection, config, counted),
                              allowed_mentions=NO_MENTIONS)
 
 
@@ -522,8 +540,8 @@ async def update_leaderboard(connection, bot: discord.Client, server_config: ser
             edited = await edit_board_message(
                 hall_of_fame_message, guild_id,
                 content=leaderboard_content,
-                embed=await create_embed(original_message, server_config.reaction_threshold, connection,
-                                         reaction_config, corrected_reactions))
+                embed=await create_embed(original_message, server_config.reaction_threshold,
+                                         lend_connection(connection), reaction_config, corrected_reactions))
         except discord.Forbidden:
             return
         if not edited:
@@ -549,13 +567,14 @@ async def report_missing_hall_of_fame_channel(bot: discord.Client, guild_id: int
     await logging(bot, f"Could not find the Hall of Fame channel {channel_id}", guild_id)
 
 
-async def post_hall_of_fame_message(message: discord.Message, bot: discord.Client, connection, target_channel_id: int,
-                                    reaction_threshold: int, config: dict = None):
+async def post_hall_of_fame_message(message: discord.Message, bot: discord.Client, borrow_connection,
+                                    target_channel_id: int, reaction_threshold: int, config: dict = None):
     """
     Post a message in the Hall of Fame channel
     :param message:
     :param bot:
-    :param connection:
+    :param borrow_connection: Lends a database connection for each step's statements, given back before
+        Discord is called again
     :param target_channel_id:
     :param reaction_threshold:
     :param config: The reaction related server configuration, fetched when not supplied
@@ -564,44 +583,52 @@ async def post_hall_of_fame_message(message: discord.Message, bot: discord.Clien
     # A member who asked not to be featured is left off every board. Their message stays where they
     # wrote it, but the bot neither reposts nor stores it. Checked here rather than on every reaction,
     # so it only costs a lookup when a message is about to be posted
-    if opt_out_repo.is_opted_out(connection, message.author.id):
-        return
+    async with borrow_connection() as connection:
+        if opt_out_repo.is_opted_out(connection, message.author.id):
+            return
+        if config is None:
+            config = server_config_repo.get_reaction_config(connection, message.guild.id)
     target_channel = bot.get_channel(target_channel_id)
     if target_channel is None:
         await report_missing_hall_of_fame_channel(bot, message.guild.id, target_channel_id)
         return
-    view = await create_post_view(message, connection, config)
+    view = await create_post_view(message, borrow_connection, config)
+    # Sent before anything is stored, so no row ever points at a post that does not exist. When storing fails
+    # below, getting a connection included, the post is deleted again, so the board never shows one the
+    # database does not know about either
     hall_of_fame_message = await target_channel.send(view=view, allowed_mentions=NO_MENTIONS)
 
     opted_out_meanwhile = False
     try:
-        count = int(await reaction_count(message, connection, config))
-        # Checked again, since sending the repost gave the member time to ask not to be featured. It is the
-        # last thing before storing, with no await in between: the bot runs as one process, so nothing can
-        # handle an opt-out between this check and the store
-        if opt_out_repo.is_opted_out(connection, message.author.id):
-            opted_out_meanwhile = True
-        else:
-            # Videos play inside the post, so new posts have no video link message
-            stored_author = hall_of_fame_message_repo.insert_hall_of_fame_message(
-                connection, int(message.id), int(message.channel.id), int(message.guild.id),
-                int(hall_of_fame_message.id), count, int(message.author.id), datetime.datetime.now(timezone.utc),
-                None, author_post_limit=member_post_limit)
+        count = int(await reaction_count(message, None, config))
+        async with borrow_connection() as connection:
+            # Checked again, since sending the repost gave the member time to ask not to be featured. It is the
+            # last thing before storing, in the same borrow with no await in between: the bot runs as one
+            # process, so nothing can handle an opt-out between this check and the store
+            if opt_out_repo.is_opted_out(connection, message.author.id):
+                opted_out_meanwhile = True
+            else:
+                # Videos play inside the post, so new posts have no video link message
+                stored_author = hall_of_fame_message_repo.insert_hall_of_fame_message(
+                    connection, int(message.id), int(message.channel.id), int(message.guild.id),
+                    int(hall_of_fame_message.id), count, int(message.author.id), datetime.datetime.now(timezone.utc),
+                    None, author_post_limit=member_post_limit)
+                if (stored_author == hall_of_fame_message_repo.NO_AUTHOR_ID
+                        and opt_out_repo.is_opted_out(connection, message.author.id)):
+                    # The member opted out between the check above and the store, which waited on their lock and
+                    # then saw it. Nothing is kept, the same as when the check above catches it. Still in the same
+                    # borrow, so failing to get a connection cannot leave their repost up
+                    hall_of_fame_message_repo.delete_hall_of_fame_message(connection, int(message.guild.id),
+                                                                          int(message.channel.id), int(message.id))
+                    opted_out_meanwhile = True
     except Exception as e:
         await hall_of_fame_message.delete()
         await logging(bot, e, message.guild.id, log_level=log_type.CRITICAL)
         return
 
     if opted_out_meanwhile:
-        # They asked not to be reposted, so the repost sent a moment before goes, and nothing is stored
-        await hall_of_fame_message.delete()
-        return
-
-    if stored_author == hall_of_fame_message_repo.NO_AUTHOR_ID and opt_out_repo.is_opted_out(connection, message.author.id):
-        # The member opted out between the check above and the store, which waited on their lock and then saw it.
-        # The repost goes and nothing is kept, the same as when the check above catches it
-        hall_of_fame_message_repo.delete_hall_of_fame_message(connection, int(message.guild.id), int(message.channel.id),
-                                                              int(message.id))
+        # They asked not to be reposted, so the repost sent a moment before goes, and nothing is stored. Deleted
+        # once the connection is given back, as it is a Discord call
         await hall_of_fame_message.delete()
         return
 
@@ -657,38 +684,39 @@ def add_post_footer(embed: discord.Embed, guild) -> discord.Embed:
     return embed
 
 
-async def create_embed(message: discord.Message, reaction_threshold: int, connection, config: dict = None,
+async def create_embed(message: discord.Message, reaction_threshold: int, borrow_connection, config: dict = None,
                        corrected_reactions: int = None) -> discord.Embed:
     """
     Create an embed for a message in the Hall of Fame channel
     :param message: The message to create an embed for
     :param reaction_threshold: The minimum number of reactions for a message to be posted in the Hall of Fame
-    :param connection: MySQL connection
+    :param borrow_connection: Lends a database connection for each lookup, given back before Discord is called
     :param config: The reaction related server configuration, fetched when not supplied
     :param corrected_reactions: The already calculated reaction count, recalculated when not supplied
     :return: The embed for the message
     """
-    embed = await build_post_embed(message, connection, config, corrected_reactions)
+    embed = await build_post_embed(message, borrow_connection, config, corrected_reactions)
     return add_post_footer(embed, message.guild)
 
 
-async def build_post_embed(message: discord.Message, connection, config: dict = None,
+async def build_post_embed(message: discord.Message, borrow_connection, config: dict = None,
                            corrected_reactions: int = None) -> discord.Embed:
     """
     The content of a Hall of Fame post, laid out for the kind of message it is
     :param message: The message to create an embed for
-    :param connection: MySQL connection
+    :param borrow_connection: Lends a database connection for each lookup, given back before Discord is called
     :param config: The reaction related server configuration, fetched when not supplied
     :param corrected_reactions: The already calculated reaction count, recalculated when not supplied
     :return: The embed for the message, without the footer
     """
     # handle 1024 character limit on embed description
     content = truncate_content(message.content)
-    reference_message = await fetch_reply_context(message, connection)
+    reference_message = await fetch_reply_context(message, borrow_connection)
     reference_content = truncate_content(reference_message.content) if reference_message else ""
+    config = await reaction_config_or_stored(config, message.guild.id, borrow_connection)
     if corrected_reactions is None:
-        corrected_reactions = await reaction_count(message, connection, config)
-    top_reaction = most_reacted_emoji(message.reactions, message.guild.id, connection, config)
+        corrected_reactions = await reaction_count(message, None, config)
+    top_reaction = most_reacted_emoji(message.reactions, message.guild.id, None, config)
     reactions_field_value = format_reactions_field_value(corrected_reactions, top_reaction)
 
     # Check if the message is a sticker and has a reference
@@ -819,7 +847,7 @@ async def blank_post(post, guild_id=None, always: bool = True) -> bool:
     return await edit_board_message(post, guild_id, always=always, content="** **", embed=None)
 
 
-async def show_post(post, message: discord.Message, reaction_threshold: int, connection, config: dict = None,
+async def show_post(post, message: discord.Message, reaction_threshold: int, borrow_connection, config: dict = None,
                     corrected_reactions: int = None, guild_id=None) -> bool:
     """
     Show a hidden board post again, in the format it was first posted in
@@ -828,10 +856,11 @@ async def show_post(post, message: discord.Message, reaction_threshold: int, con
     """
     if is_components_v2(post):
         return await edit_board_message(post, guild_id,
-                                        view=await create_post_view(message, connection, config, corrected_reactions),
+                                        view=await create_post_view(message, borrow_connection, config,
+                                                                    corrected_reactions),
                                         allowed_mentions=NO_MENTIONS)
     return await edit_board_message(post, guild_id,
-                                    embed=await create_embed(message, reaction_threshold, connection, config))
+                                    embed=await create_embed(message, reaction_threshold, borrow_connection, config))
 
 
 async def recheck_shown_post(post, bot: discord.Client, board, guild_id: int) -> bool:
@@ -1206,6 +1235,19 @@ user_stats_guilds_per_yield = 25
 
 # The longest one guild's stats rebuild may run before the database cancels it
 user_stats_statement_timeout_ms = 20_000
+
+
+def lend_connection(connection):
+    """
+    A borrow_connection for code that already holds a connection, such as the daily task, so it can call the
+    posting code, which borrows a connection for each step: every borrow is lent the one held
+    :param connection: The connection the caller holds, and keeps holding
+    :return: A callable returning an async context manager that yields that connection
+    """
+    @asynccontextmanager
+    async def borrow():
+        yield connection
+    return borrow
 
 
 @contextmanager

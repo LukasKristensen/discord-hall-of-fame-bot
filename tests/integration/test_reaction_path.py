@@ -54,11 +54,11 @@ class ReactionPathTestCase(DatabaseTestCase):
     async def react(self, *fans, emoji="🔥", message=None):
         message = message or self.message
         message.react(emoji, *fans)
-        await utils.validate_message(reaction_event(message), self.bot, self.connection, self.config)
+        await utils.validate_message(reaction_event(message), self.bot, utils.lend_connection(self.connection), self.config)
 
     async def unreact(self, *fans, emoji="🔥"):
         self.message.unreact(emoji, *fans)
-        await utils.validate_message(reaction_event(self.message), self.bot, self.connection, self.config)
+        await utils.validate_message(reaction_event(self.message), self.bot, utils.lend_connection(self.connection), self.config)
 
     def stored(self, message_id=1):
         return hall_of_fame_message_repo.find_hall_of_fame_message(self.connection, GUILD, self.channel.id, message_id)

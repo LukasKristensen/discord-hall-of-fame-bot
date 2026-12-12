@@ -49,11 +49,11 @@ class MessageCheckTestCase(DatabaseTestCase):
     async def react(self, *fans, message=None):
         message = message or self.message
         message.react("🔥", *fans)
-        await utils.validate_message(reaction_event(message), self.bot, self.connection, self.config)
+        await utils.validate_message(reaction_event(message), self.bot, utils.lend_connection(self.connection), self.config)
 
     async def unreact(self, *fans):
         self.message.unreact("🔥", *fans)
-        await utils.validate_message(reaction_event(self.message), self.bot, self.connection, self.config)
+        await utils.validate_message(reaction_event(self.message), self.bot, utils.lend_connection(self.connection), self.config)
 
     async def explain(self, message=None, asked_by=FANS[0]):
         @contextlib.asynccontextmanager

@@ -207,7 +207,7 @@ class PostMatrixTests(unittest.TestCase):
         self.addCleanup(patcher.stop)
 
     def payload(self, message):
-        return asyncio.run(board_post.create_post_view(message, None, CONFIG, 7)).to_components()
+        return asyncio.run(board_post.create_post_view(message, utils.lend_connection(None), CONFIG, 7)).to_components()
 
     def test_every_kind_with_every_reply(self):
         for kind, (make, links, words) in KINDS.items():

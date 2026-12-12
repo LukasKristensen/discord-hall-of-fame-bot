@@ -658,7 +658,7 @@ def parse_args(argv=None):
                         help="seconds per Discord round trip in the first server only, as if Discord "
                              "were rate-limiting it. 0 leaves it like the others")
     parser.add_argument("--server-share", type=int, default=main.reaction_connections_per_server,
-                        help="connections one server's reactions may hold at once, matching "
+                        help="reactions one server may have in flight at once, matching "
                              "reaction_connections_per_server in main.py")
     parser.add_argument("--connection-timeout", type=float, default=30.0,
                         help="seconds an event waits for a free connection before giving up")

@@ -114,18 +114,21 @@ async def bot_login(bot: discord.Client, tree):
     await utils.logging(bot, f"Total servers: {len(bot.guilds)}")
 
 
-async def on_raw_reaction(message: discord.RawReactionActionEvent, bot: discord.Client, connection, server_config):
+async def on_raw_reaction(message: discord.RawReactionActionEvent, bot: discord.Client, borrow_connection,
+                          server_config):
     """
     Event handler for when a reaction is added to a message
     :param message: The message that the reaction was removed from
     :param bot: The bot client
-    :param connection:
+    :param borrow_connection: Returns an async context manager lending a database connection. The reaction
+        borrows one for each group of statements and gives it back before calling Discord, so none is held
+        while Discord makes the bot wait
     :param server_config: The in memory configuration of the server the reaction happened in
     :return: None
     """
 
     try:
-        await utils.validate_message(message, bot, connection, server_config)
+        await utils.validate_message(message, bot, borrow_connection, server_config)
     except Exception as e:
         # A message that has been deleted since it was reacted to is ordinary, and reporting it
         # would bury everything else
