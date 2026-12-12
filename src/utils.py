@@ -12,6 +12,7 @@ from caches import ExpiringSet
 from constants import version
 from translations import messages
 import setup_check
+import concurrency
 from board_post import (EXPLICIT_CONTENT, GORE_CONTENT, SELF_HARM_CONTENT, NO_MENTIONS, POST_REACTIONS_ID,
                         content_scan_flags, create_post_view, featured_body, fetch_reply_context, hidden_post_view,
                         is_components_v2, linked_image_url, post_media_limit, post_shows, posted_reactions_line,
@@ -621,10 +622,11 @@ async def post_hall_of_fame_message(message: discord.Message, bot: discord.Clien
                     hall_of_fame_message_repo.delete_hall_of_fame_message(connection, int(message.guild.id),
                                                                           int(message.channel.id), int(message.id))
                     opted_out_meanwhile = True
-    except asyncio.TimeoutError:
+    except concurrency.ConnectionWaitTimeout:
         # No connection came free in time to store it. The post goes, so the board never shows one the
         # database does not know about, but the wait is not a failure to post: it goes on to
-        # handle_raw_reaction, the one place a reaction dropped for want of a connection is handled
+        # handle_raw_reaction, the one place a reaction dropped for want of a connection is handled. A
+        # Discord timeout while counting is an ordinary failure, handled below
         await hall_of_fame_message.delete()
         raise
     except Exception as e:

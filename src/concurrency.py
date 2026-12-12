@@ -44,6 +44,14 @@ class KeyedLocks:
                 del self._locks[key]
 
 
+class ConnectionWaitTimeout(asyncio.TimeoutError):
+    """
+    Raised when a caller waited too long for a database connection. Its own type, so a handler can
+    tell it apart from a timeout inside its own work, and skip logging what the wait has already
+    reported. Still an asyncio.TimeoutError, so callers that catch one keep working
+    """
+
+
 class SlotWaitTimeout(Exception):
     """
     Raised when a caller waited too long for one of its key's slots. Not an asyncio.TimeoutError, so a

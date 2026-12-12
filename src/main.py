@@ -308,7 +308,7 @@ async def get_db_connection(connection_pool):
         await utils.logging(bot, f"Waited {connection_wait_timeout_seconds} seconds for a database "
                                  f"connection and gave up, so this event was not handled",
                             log_level=log_type.CRITICAL, validate_for_duplicates=True)
-        raise
+        raise concurrency.ConnectionWaitTimeout() from None
 
     try:
         conn = connection_pool.getconn()

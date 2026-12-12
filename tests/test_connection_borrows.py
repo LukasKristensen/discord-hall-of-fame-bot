@@ -19,11 +19,12 @@ from unittest import mock
 import discord
 
 import board_post
+import concurrency
 import events
 import main
 import utils
 from repositories import hall_of_fame_message_repo, opt_out_repo
-from enums import calculation_method_type
+from enums import calculation_method_type, log_type
 
 from tests.fakes import FakeConnection
 from tests.test_server_class import build_server
@@ -50,13 +51,15 @@ class Ledger:
         self.statements_without_a_connection = []
         self.fail_borrows_after_send = False
         self.fail_every_borrow = False
+        # Names the Discord calls that time out, as discord.py's HTTP client does with asyncio.TimeoutError
+        self.discord_times_out = lambda _name: False
 
     def borrow(self):
         @asynccontextmanager
         async def lend():
             if self.fail_every_borrow or (self.fail_borrows_after_send and "send" in self.discord_calls):
                 # What get_db_connection raises when it waited too long for a free connection
-                raise asyncio.TimeoutError()
+                raise concurrency.ConnectionWaitTimeout()
             statements = []
             self.borrows.append(statements)
             self.held += 1
@@ -76,6 +79,8 @@ class Ledger:
         self.discord_calls.append(name)
         if self.held:
             self.calls_with_a_connection_out.append(name)
+        if self.discord_times_out(name):
+            raise asyncio.TimeoutError()
         # A real call yields to the event loop, which is what let other work run with the connection held
         await asyncio.sleep(0)
 
@@ -202,6 +207,7 @@ class ReactionPathTestCase(unittest.IsolatedAsyncioTestCase):
         self.rows = {}
         self.opted_out = set()
         self.logged = []
+        self.levels = []
 
         self.guild = types.SimpleNamespace(id=GUILD_ID, name="Test Server", me=object())
         self.source_channel = Channel(self.ledger, SOURCE_CHANNEL_ID, self.guild)
@@ -262,8 +268,9 @@ class ReactionPathTestCase(unittest.IsolatedAsyncioTestCase):
             ledger.statement(lent, "is_opted_out")
             return member_id in self.opted_out
 
-        async def record_log(_bot, message, *_args, **_kwargs):
+        async def record_log(_bot, message, *_args, **kwargs):
             self.logged.append(str(message))
+            self.levels.append(kwargs.get("log_level"))
 
         for target, name, replacement in [
             (hall_of_fame_message_repo, "find_hall_of_fame_message", find),
@@ -409,7 +416,7 @@ class BorrowTests(ReactionPathTestCase):
         """Sent first so no row points at a missing post, and deleted again so no post lacks its row."""
         self.ledger.fail_borrows_after_send = True
 
-        with self.assertRaises(asyncio.TimeoutError):
+        with self.assertRaises(concurrency.ConnectionWaitTimeout):
             await self.react()
 
         self.assertIsNone(self.row())
@@ -462,21 +469,52 @@ class ConnectionWaitTimeoutTests(ReactionPathTestCase):
             patcher.start()
             self.addCleanup(patcher.stop)
 
+    def assert_only_handled_by_handle_raw_reaction(self):
+        # This branch's handler logs it as an ordinary error. With #119's except clause it logs nothing,
+        # as the wait counts its own drops. Either way no handler below it reports or swallows it
+        self.assertTrue(all(entry.startswith("Error in on_raw_reaction_add") for entry in self.logged), self.logged)
+        self.assertNotIn(log_type.CRITICAL, self.levels)
+
     async def test_a_timeout_in_the_reaction_event_is_not_reported_there(self):
         self.ledger.fail_every_borrow = True
 
-        with self.assertRaises(asyncio.TimeoutError):
+        with self.assertRaises(concurrency.ConnectionWaitTimeout):
             await events.on_raw_reaction(self.payload(), self.bot, self.ledger.borrow, self.server)
 
         self.assertFalse(any(entry.startswith("Error in reaction event") for entry in self.logged))
+
+    async def test_a_discord_timeout_is_still_an_error_in_the_reaction_event(self):
+        """Only the wait for a connection goes past it. A Discord request that timed out is reported here."""
+        self.ledger.discord_times_out = lambda name: name == "fetch_message"
+
+        await events.on_raw_reaction(self.payload(), self.bot, self.ledger.borrow, self.server)
+
+        self.assertEqual(1, len(self.logged))
+        self.assertTrue(self.logged[0].startswith("Error in reaction event"))
+
+    async def test_a_discord_timeout_while_counting_a_new_post_is_an_ordinary_posting_failure(self):
+        """
+        Handled as before the borrows were split: the post is not stored yet, so it is taken down and the
+        failure logged, and nothing reaches handle_raw_reaction as a connection wait
+        """
+        self.ledger.discord_times_out = lambda name: name == "reaction.users" and "send" in self.ledger.discord_calls
+
+        await self.react()
+
+        self.assertIsNone(self.row())
+        self.assertEqual({}, self.board.messages)
+        self.assertEqual([log_type.CRITICAL], self.levels)
+        self.assertEqual(0, self.ledger.held)
 
     async def test_a_timeout_reading_the_message_reaches_handle_raw_reaction(self):
         self.install_handler()
         self.ledger.fail_every_borrow = True
 
-        await main.handle_raw_reaction(self.payload(), "on_raw_reaction_add")
+        with mock.patch.object(events, "on_raw_reaction", wraps=events.on_raw_reaction) as reaction_event:
+            await main.handle_raw_reaction(self.payload(), "on_raw_reaction_add")
 
-        self.assertEqual(["Error in on_raw_reaction_add: "], self.logged)
+        reaction_event.assert_awaited_once()
+        self.assert_only_handled_by_handle_raw_reaction()
         self.assertEqual(0, main.server_reaction_slots.active_keys())
 
     async def test_a_timeout_storing_a_new_post_reaches_handle_raw_reaction(self):
@@ -487,7 +525,7 @@ class ConnectionWaitTimeoutTests(ReactionPathTestCase):
 
         self.assertEqual({}, self.board.messages)
         self.assertIsNone(self.row())
-        self.assertEqual(["Error in on_raw_reaction_add: "], self.logged)
+        self.assert_only_handled_by_handle_raw_reaction()
         self.assertEqual(0, self.ledger.held)
 
 
