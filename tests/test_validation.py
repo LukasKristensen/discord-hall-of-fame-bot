@@ -2,25 +2,33 @@
 
 The whitelist is compared against ``str(reaction.emoji)`` on every reaction, so an entry that is not
 exactly how Discord writes an emoji never matches anything, and the server quietly stops counting.
-/whitelist_emoji does not try to catch that up front: whatever a member sends is trimmed and stored
-as-is, and an entry that never matches a reaction just never fires.
+/whitelist_emoji therefore turns shortcodes such as :fire: into the emoji, splits several emojis typed
+at once, and refuses anything that is not an emoji (issue #111).
 """
 
+import pathlib
+import re
 import unittest
 
+import emoji_shortcodes
 import validation
+
+MIGRATION = (pathlib.Path(__file__).resolve().parent.parent / "src" / "migrations"
+             / "20261212_whitelist_shortcodes.sql")
+
+
+def emojis(raw, custom_emojis=None):
+    return [piece.emoji for piece in validation.parse_emojis(raw, custom_emojis)]
+
+
+def problems(raw, custom_emojis=None):
+    return [(piece.typed, piece.problem) for piece in validation.parse_emojis(raw, custom_emojis)
+            if piece.problem is not None]
 
 
 class NormalizeEmojiTests(unittest.TestCase):
     def test_trims_surrounding_whitespace(self):
         self.assertEqual("🔥", validation.normalize_emoji("  🔥 "))
-
-    def test_passes_a_custom_emoji_through_unchanged(self):
-        self.assertEqual("<:pepe:123456789012345678>", validation.normalize_emoji("<:pepe:123456789012345678>"))
-
-    def test_passes_arbitrary_text_through_unchanged(self):
-        """Not a real emoji, but that is for the reaction matching to quietly ignore, not this."""
-        self.assertEqual("fire", validation.normalize_emoji("fire"))
 
     def test_refuses_nothing(self):
         self.assertIsNone(validation.normalize_emoji("   "))
@@ -29,12 +37,143 @@ class NormalizeEmojiTests(unittest.TestCase):
         self.assertIsNone(validation.normalize_emoji(None))
 
 
+class ParseEmojisTests(unittest.TestCase):
+    def test_keeps_a_standard_emoji(self):
+        self.assertEqual(["🔥"], emojis("  🔥 "))
+
+    def test_keeps_a_custom_emoji_tag(self):
+        self.assertEqual(["<:pepe:123456789012345678>", "<a:dance:123456789012345679>"],
+                         emojis("<:pepe:123456789012345678> <a:dance:123456789012345679>"))
+
+    def test_turns_a_shortcode_into_its_emoji(self):
+        self.assertEqual(["🔥"], emojis(":fire:"))
+
+    def test_shortcodes_ignore_case(self):
+        self.assertEqual(["👍"], emojis(":ThumbsUp:"))
+
+    def test_gives_text_style_emojis_the_variation_selector_discord_sends(self):
+        """Discord reports ❤️ as U+2764 U+FE0F on a reaction, so the bare U+2764 would never match."""
+        self.assertEqual(["\u2764\ufe0f"], emojis(":heart:"))
+
+    def test_splits_several_shortcodes_typed_at_once(self):
+        """What one server typed: stored as one entry, it never matched and nothing counted."""
+        self.assertEqual(["⭐", "🔥", "💀"], emojis(":star: :fire: :skull:"))
+
+    def test_splits_shortcodes_typed_without_spaces(self):
+        self.assertEqual(["⭐", "🔥"], emojis(":star::fire:"))
+
+    def test_splits_emojis_typed_without_spaces(self):
+        self.assertEqual(["🔥", "😂", "<:pepe:123456789012345678>"], emojis("🔥😂<:pepe:123456789012345678>"))
+
+    def test_splits_on_commas(self):
+        self.assertEqual(["🔥", "😂"], emojis("🔥, 😂"))
+
+    def test_keeps_joined_emojis_flags_keycaps_and_skin_tones_whole(self):
+        typed = ["\u2764\ufe0f\u200d🔥", "🇩🇰", "1\ufe0f\u20e3", "👍🏽", "👨\u200d👩\u200d👧",
+                 "🏴\U000e0067\U000e0062\U000e0073\U000e0063\U000e0074\U000e007f"]
+        self.assertEqual(typed, emojis(" ".join(typed)))
+        self.assertEqual(typed, emojis("".join(typed)))
+
+    def test_refuses_text_that_is_not_an_emoji(self):
+        self.assertEqual([("fire", validation.NOT_AN_EMOJI)], problems("fire"))
+
+    def test_refuses_a_broken_custom_emoji_tag_whole(self):
+        self.assertEqual([("<:pepe:>", validation.NOT_AN_EMOJI)], problems("<:pepe:>"))
+
+    def test_keeps_the_emojis_around_text_that_is_not_one(self):
+        self.assertEqual(["🔥", None, "😂"], emojis("🔥 hello 😂"))
+
+    def test_marks_an_unknown_shortcode(self):
+        self.assertEqual([(":not_a_real_emoji:", validation.UNKNOWN_SHORTCODE)], problems(":not_a_real_emoji:"))
+
+    def test_marks_a_custom_emoji_typed_without_its_id(self):
+        """The ID is what a reaction carries, and a typed :name: does not have it."""
+        self.assertEqual([(":pepe:", validation.UNKNOWN_SHORTCODE)], problems(":pepe:"))
+
+    def test_finds_a_custom_emoji_of_the_server_typed_by_name(self):
+        self.assertEqual(["<:pepe:123456789012345678>"],
+                         emojis(":pepe:", {"pepe": "<:pepe:123456789012345678>"}))
+
+    def test_a_standard_shortcode_wins_over_a_custom_emoji_of_the_same_name(self):
+        self.assertEqual(["🔥"], emojis(":fire:", {"fire": "<:fire:123456789012345678>"}))
+
+    def test_nothing_typed_is_nothing_parsed(self):
+        self.assertEqual([], validation.parse_emojis("  "))
+        self.assertEqual([], validation.parse_emojis(None))
+
+
+class ShortcodeTableTests(unittest.TestCase):
+    def test_every_shortcode_is_one_emoji(self):
+        for name, emoji in emoji_shortcodes.SHORTCODES.items():
+            with self.subTest(name=name):
+                self.assertTrue(validation.is_single_emoji(emoji))
+                self.assertEqual([emoji], emojis(f":{name}:"))
+
+    def test_names_are_lowercase(self):
+        """Lookups lower the typed name, so a capital letter here could never be found."""
+        for name in emoji_shortcodes.SHORTCODES:
+            self.assertEqual(name.lower(), name)
+
+    def test_the_migration_converts_shortcodes_the_same_way(self):
+        """
+        The migration converts rows already stored and cannot import Python, so it has a copy of the table
+        as it was then. Shortcodes added here later need no change to it, but it must never disagree.
+        """
+        sql = MIGRATION.read_text(encoding="utf-8")
+        rows = re.findall(r"\('([^']+)', U&'([^']+)'\)", sql)
+
+        def unescape(text):
+            return re.sub(r"\\\+([0-9A-F]{6})", lambda match: chr(int(match.group(1), 16)), text)
+
+        migration = {name: unescape(value) for name, value in rows}
+        self.assertGreater(len(migration), 100)
+        for name, emoji in migration.items():
+            with self.subTest(name=name):
+                self.assertEqual(emoji_shortcodes.SHORTCODES.get(name), emoji)
+
+
+class DeadWhitelistEntriesTests(unittest.TestCase):
+    def test_finds_entries_that_can_never_match(self):
+        whitelist = ["🔥", ":fire:", ":star: :fire:", "🔥😂", "fire", "<:pepe:123456789012345678>"]
+
+        self.assertEqual([":fire:", ":star: :fire:", "🔥😂", "fire"], validation.dead_whitelist_entries(whitelist))
+
+    def test_an_empty_whitelist_has_none(self):
+        self.assertEqual([], validation.dead_whitelist_entries(None))
+
+
+class ListedTests(unittest.TestCase):
+    def test_quotes_typed_text_so_it_cannot_mention_anyone(self):
+        self.assertEqual("`@everyone`", validation.listed(["@everyone"], quote=True))
+
+    def test_keeps_a_backtick_from_breaking_the_quote(self):
+        self.assertEqual("`a'b`", validation.listed(["a`b"], quote=True))
+
+    def test_names_a_few_and_counts_the_rest(self):
+        self.assertEqual("a b and 3 more", validation.listed("abcde", limit=2))
+
+
 class FindInWhitelistTests(unittest.TestCase):
     def test_finds_an_exact_entry(self):
         self.assertEqual("🔥", validation.find_in_whitelist(["🔥"], "🔥"))
 
     def test_finds_an_entry_by_trimming_the_input(self):
         self.assertEqual("fire", validation.find_in_whitelist(["fire"], "  fire  "))
+
+    def test_removes_a_shortcode_stored_before_they_were_converted(self):
+        """Old entries were stored as typed, and typing them the same way still removes them."""
+        self.assertEqual(":fire:", validation.find_in_whitelist([":fire:"], ":fire:"))
+        self.assertEqual(":star: :fire: :skull:",
+                         validation.find_in_whitelist([":star: :fire: :skull:"], " :star: :fire: :skull: "))
+
+    def test_finds_an_emoji_by_its_shortcode(self):
+        self.assertEqual("🔥", validation.find_in_whitelist(["🔥"], ":fire:"))
+
+    def test_finds_a_custom_emoji_of_the_server_by_name(self):
+        whitelist = ["<:pepe:123456789012345678>"]
+
+        self.assertEqual(whitelist[0], validation.find_in_whitelist(
+            whitelist, ":pepe:", {"pepe": "<:pepe:123456789012345678>"}))
 
     def test_finds_a_renamed_custom_emoji_by_its_id(self):
         whitelist = ["<:old_name:123456789012345678>"]

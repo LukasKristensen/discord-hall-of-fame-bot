@@ -359,6 +359,28 @@ class RuleFindingTests(unittest.TestCase):
         self.assertEqual([], setup_check.rule_findings(
             server_config(custom_emoji_check_logic=True, whitelisted_emojis=["😂"]), 50))
 
+    def test_fails_when_no_whitelist_entry_can_match(self):
+        """What one server had: shortcodes stored as text, so no reaction counted at all (issue #111)."""
+        config = server_config(custom_emoji_check_logic=True, whitelisted_emojis=[":fire:", ":star: :skull:"])
+        [finding] = setup_check.rule_findings(config, 50)
+
+        self.assertEqual(setup_check.FAIL, finding.level)
+        self.assertIn("`:fire:`", finding.detail)
+        self.assertIn(command_refs.CLEAR_WHITELIST, finding.detail)
+
+    def test_warns_about_some_entries_that_never_match(self):
+        config = server_config(custom_emoji_check_logic=True, whitelisted_emojis=["🔥", ":skull:"])
+        [finding] = setup_check.rule_findings(config, 50)
+
+        self.assertEqual(setup_check.WARN, finding.level)
+        self.assertIn("`:skull:`", finding.detail)
+        self.assertNotIn("🔥", finding.detail)
+
+    def test_dead_entries_do_not_matter_while_every_emoji_counts(self):
+        config = server_config(custom_emoji_check_logic=False, whitelisted_emojis=[":fire:"])
+
+        self.assertEqual([], setup_check.rule_findings(config, 50))
+
     def test_warns_about_a_threshold_above_the_member_count(self):
         [finding] = setup_check.rule_findings(server_config(reaction_threshold=12), 8)
 

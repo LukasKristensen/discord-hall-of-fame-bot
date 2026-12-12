@@ -309,6 +309,28 @@ class BuildServerConfigEmbedTests(unittest.TestCase):
         self.assertIn("more", value)
 
 
+    def test_flags_whitelist_entries_that_never_match(self):
+        """Stored as typed before shortcodes were converted, these quietly stop reactions counting."""
+        embed = commands.build_server_config_embed(
+            FakeGuild(), server_config(custom_emoji_check_logic=True, whitelisted_emojis=["🔥", ":star: :skull:"]))
+        value = field_named(embed, "whitelist · on").value
+
+        self.assertTrue(value.startswith("🔥"))
+        self.assertIn("Never matches a reaction", value)
+        self.assertIn("`:star: :skull:`", value)
+        self.assertIn(command_refs.UNWHITELIST_EMOJI, value)
+
+    def test_keeps_a_long_whitelist_with_dead_entries_within_discords_field_limit(self):
+        emojis = [f"<:custom_emoji_{index}:{10**17 + index}>" for index in range(95)]
+        emojis += [f":custom_emoji_{index}_with_a_long_name:" for index in range(5)]
+        embed = commands.build_server_config_embed(
+            FakeGuild(), server_config(custom_emoji_check_logic=True, whitelisted_emojis=emojis))
+        value = field_named(embed, "whitelist").value
+
+        self.assertLessEqual(len(value), 1024)
+        self.assertIn("Never matches a reaction", value)
+
+
 class SetReactionThresholdTests(unittest.IsolatedAsyncioTestCase):
     async def test_writes_the_threshold_for_the_server_it_was_used_in(self):
         interaction = FakeInteraction()

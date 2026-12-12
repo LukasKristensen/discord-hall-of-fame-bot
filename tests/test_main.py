@@ -1017,18 +1017,98 @@ class WhitelistCommandTests(CommandTestCase):
         self.assertEqual(["❤️"], self.server.whitelisted_emojis)
         self.assertIn("1 in total", interaction.response.messages[0])
 
-    async def test_stores_text_that_is_not_an_emoji_as_is(self):
-        """Nothing catches this up front; it simply never matches a real reaction later."""
+    async def test_stores_a_shortcode_as_its_emoji(self):
+        """A reaction is matched on the emoji itself, so :fire: stored as text never matched (issue #111)."""
         interaction = FakeInteraction()
-        await main.whitelist_emoji.callback(interaction, "fire")
+        await main.whitelist_emoji.callback(interaction, ":fire:")
 
-        self.assertEqual([(GUILD_ID, "whitelisted_emojis", ["fire"])], self.writes)
+        self.assertEqual([(GUILD_ID, "whitelisted_emojis", ["🔥"])], self.writes)
+        self.assertIn("🔥 added", interaction.response.messages[0])
 
-    async def test_stores_several_emojis_typed_together_as_one_entry(self):
+    async def test_adds_several_emojis_typed_together_one_by_one(self):
+        interaction = FakeInteraction()
+        await main.whitelist_emoji.callback(interaction, ":star: :fire: :skull:")
+
+        self.assertEqual([(GUILD_ID, "whitelisted_emojis", ["⭐", "🔥", "💀"])], self.writes)
+        self.assertIn("⭐ 🔥 💀", interaction.response.messages[0])
+        self.assertIn("3 in total", interaction.response.messages[0])
+        self.assertEqual([False], interaction.response.ephemeral)
+
+    async def test_adds_emojis_typed_without_spaces_one_by_one(self):
         interaction = FakeInteraction()
         await main.whitelist_emoji.callback(interaction, "🔥😂")
 
-        self.assertEqual([(GUILD_ID, "whitelisted_emojis", ["🔥😂"])], self.writes)
+        self.assertEqual([(GUILD_ID, "whitelisted_emojis", ["🔥", "😂"])], self.writes)
+
+    async def test_refuses_text_that_is_not_an_emoji(self):
+        interaction = FakeInteraction()
+        await main.whitelist_emoji.callback(interaction, "fire")
+
+        self.assertEqual([], self.writes)
+        self.assertIn("`fire`", interaction.response.messages[0])
+        self.assertIn("emoji picker", interaction.response.messages[0])
+        self.assertEqual([True], interaction.response.ephemeral)
+
+    async def test_refuses_an_unknown_shortcode(self):
+        interaction = FakeInteraction()
+        await main.whitelist_emoji.callback(interaction, ":not_a_real_emoji:")
+
+        self.assertEqual([], self.writes)
+        self.assertIn("`:not_a_real_emoji:`", interaction.response.messages[0])
+        self.assertEqual([True], interaction.response.ephemeral)
+
+    async def test_explains_how_to_add_a_custom_emoji_typed_without_its_id(self):
+        interaction = FakeInteraction()
+        await main.whitelist_emoji.callback(interaction, ":pepe:")
+
+        self.assertEqual([], self.writes)
+        self.assertIn("full tag", interaction.response.messages[0])
+
+    async def test_finds_a_custom_emoji_of_this_server_typed_by_name(self):
+        class Emoji:
+            name = "pepe"
+
+            def __str__(self):
+                return "<:pepe:123456789012345678>"
+
+        interaction = FakeInteraction()
+        interaction.guild.emojis = [Emoji()]
+        await main.whitelist_emoji.callback(interaction, ":pepe:")
+
+        self.assertEqual([(GUILD_ID, "whitelisted_emojis", ["<:pepe:123456789012345678>"])], self.writes)
+
+    async def test_adds_what_it_can_and_says_what_it_left_out(self):
+        self.stored_whitelist = ["⭐"]
+        interaction = FakeInteraction()
+        await main.whitelist_emoji.callback(interaction, ":star: 🔥 @everyone")
+
+        self.assertEqual([(GUILD_ID, "whitelisted_emojis", ["⭐", "🔥"])], self.writes)
+        reply = interaction.response.messages[0]
+        self.assertIn("🔥 added", reply)
+        self.assertIn("Already in the whitelist: ⭐", reply)
+        # Quoted, so the typed text cannot mention anyone
+        self.assertIn("`@everyone`", reply)
+
+    async def test_keeps_the_reply_within_discords_message_limit(self):
+        """The emojis are already stored by then, so a reply Discord refuses would look like a failure."""
+        # The longest tags Discord makes: a 32 character name and a 21 digit ID
+        tags = [f"<a:{'x' * 30}{index:02d}:{10**20 + index}>" for index in range(60)]
+        typed = " ".join(tags) + " " + " ".join(f":unknown_{'y' * 20}_{index}:" for index in range(10))
+        interaction = FakeInteraction()
+        await main.whitelist_emoji.callback(interaction, typed)
+
+        self.assertEqual(60, len(self.writes[0][2]))
+        self.assertLessEqual(len(interaction.response.messages[0]), 2000)
+        self.assertIn("and 50 more", interaction.response.messages[0])
+
+    async def test_adds_up_to_the_limit_and_names_the_rest(self):
+        self.patch(main.validation, "WHITELIST_MAX_SIZE", 2)
+        self.stored_whitelist = ["⭐"]
+        interaction = FakeInteraction()
+        await main.whitelist_emoji.callback(interaction, "🔥 😂")
+
+        self.assertEqual([(GUILD_ID, "whitelisted_emojis", ["⭐", "🔥"])], self.writes)
+        self.assertIn("full at 2 emojis: 😂", interaction.response.messages[0])
 
     async def test_refuses_empty_input(self):
         interaction = FakeInteraction()
@@ -1070,6 +1150,20 @@ class WhitelistCommandTests(CommandTestCase):
 
         self.assertEqual([(GUILD_ID, "whitelisted_emojis", ["🔥"])], self.writes)
         self.assertIn("1 left", interaction.response.messages[0])
+
+    async def test_removes_a_shortcode_stored_before_they_were_converted(self):
+        self.stored_whitelist = [":star: :fire: :skull:", "🔥"]
+        interaction = FakeInteraction()
+        await main.unwhitelist_emoji.callback(interaction, ":star: :fire: :skull:")
+
+        self.assertEqual([(GUILD_ID, "whitelisted_emojis", ["🔥"])], self.writes)
+
+    async def test_removes_an_emoji_by_its_shortcode(self):
+        self.stored_whitelist = ["🔥", "😂"]
+        interaction = FakeInteraction()
+        await main.unwhitelist_emoji.callback(interaction, ":fire:")
+
+        self.assertEqual([(GUILD_ID, "whitelisted_emojis", ["😂"])], self.writes)
 
     async def test_says_every_emoji_counts_once_the_last_one_is_removed(self):
         """An empty whitelist filters nothing out, which is easy to not expect."""

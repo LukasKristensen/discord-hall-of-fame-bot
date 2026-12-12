@@ -815,15 +815,15 @@ async def get_whitelist_server_class(interaction: discord.Interaction):
 
 @tree.command(name="whitelist_emoji", description="Whitelist an emoji for the server if custom emoji check logic is enabled")
 @manage_server_only
-@app_commands.describe(emoji="A single emoji, either a standard one or a custom emoji from this server")
+@app_commands.describe(emoji="Pick one or more emojis from the emoji picker, standard or custom")
 async def whitelist_emoji(interaction: discord.Interaction, emoji: str):
     server_class = await get_whitelist_server_class(interaction)
     if server_class is None:
         return
 
-    parsed = validation.normalize_emoji(emoji)
-    if parsed is None:
-        await send_error(interaction, "No emoji was given.")
+    parsed = validation.parse_emojis(emoji, guild_custom_emojis(interaction.guild))
+    if not parsed:
+        await send_error(interaction, messages.WHITELIST_NOTHING_GIVEN)
         await utils.logging(bot, f"Whitelist emoji command used in a server "
                                  f"with no emoji", interaction.guild.id, emoji, log_level=log_type.COMMAND)
         return
@@ -831,19 +831,68 @@ async def whitelist_emoji(interaction: discord.Interaction, emoji: str):
     async with get_db_connection(connection_pool) as connection:
         whitelist = server_config_repo.get_parameter_value(connection, interaction.guild_id, "whitelisted_emojis") or []
 
-        if parsed in whitelist:
-            await send_error(interaction, messages.WHITELIST_ALREADY_EXISTS.format(emoji=parsed))
-        elif len(whitelist) >= validation.WHITELIST_MAX_SIZE:
-            await send_error(interaction, messages.WHITELIST_FULL.format(
-                limit=validation.WHITELIST_MAX_SIZE, command=command_refs.UNWHITELIST_EMOJI))
-        else:
-            whitelist.append(parsed)
+        added, already, no_room = [], [], []
+        for piece in parsed:
+            if piece.emoji is None:
+                continue
+            if piece.emoji in whitelist:
+                if piece.emoji not in added and piece.emoji not in already:
+                    already.append(piece.emoji)
+            elif len(whitelist) >= validation.WHITELIST_MAX_SIZE:
+                no_room.append(piece.emoji)
+            else:
+                whitelist.append(piece.emoji)
+                added.append(piece.emoji)
+
+        if added:
             server_config_repo.update_server_config_param(interaction.guild_id, "whitelisted_emojis", whitelist, connection)
             server_class.whitelisted_emojis = whitelist
-            # noinspection PyUnresolvedReferences
-            await interaction.response.send_message(messages.WHITELIST_ADDED.format(emoji=parsed, count=len(whitelist)))
+
+    lines = []
+    if len(added) == 1:
+        lines.append(messages.WHITELIST_ADDED.format(emoji=added[0], count=len(whitelist)))
+    elif added:
+        lines.append(messages.WHITELIST_ADDED_SEVERAL.format(emojis=validation.listed(added, limit=10),
+                                                             count=len(whitelist)))
+    if already:
+        lines.append(messages.WHITELIST_ALREADY_EXISTS.format(emoji=already[0]) if len(already) == 1 and not added
+                     else messages.WHITELIST_ALREADY_LISTED.format(emojis=validation.listed(already)))
+    if no_room:
+        lines.append(messages.WHITELIST_FULL.format(limit=validation.WHITELIST_MAX_SIZE,
+                                                    command=command_refs.UNWHITELIST_EMOJI) if not added
+                     else messages.WHITELIST_FULL_SKIPPED.format(limit=validation.WHITELIST_MAX_SIZE,
+                                                                 emojis=validation.listed(no_room),
+                                                                 command=command_refs.UNWHITELIST_EMOJI))
+    not_emojis = [piece.typed for piece in parsed if piece.problem == validation.NOT_AN_EMOJI]
+    if not_emojis:
+        lines.append(messages.WHITELIST_NOT_AN_EMOJI.format(typed=validation.listed(not_emojis, quote=True)))
+    unknown = [piece.typed for piece in parsed if piece.problem == validation.UNKNOWN_SHORTCODE]
+    if unknown:
+        lines.append(messages.WHITELIST_UNKNOWN_SHORTCODE.format(typed=validation.listed(unknown, quote=True)))
+
+    # Discord refuses a message over 2000 characters, which a paste of many custom emoji tags could reach
+    content = "\n".join(lines)
+    if len(content) > discord_message_limit:
+        content = content[:discord_message_limit - 1] + "…"
+    if added:
+        # noinspection PyUnresolvedReferences
+        await interaction.response.send_message(content)
+    else:
+        await send_error(interaction, content)
     await utils.logging(bot, f"Whitelist emoji command used in a server",
-                        interaction.guild.id, parsed, log_level=log_type.COMMAND)
+                        interaction.guild.id, " ".join(added) or emoji, log_level=log_type.COMMAND)
+
+
+# The most characters Discord accepts in one message
+discord_message_limit = 2000
+
+
+def guild_custom_emojis(guild) -> dict[str, str]:
+    """
+    :return: The server's own custom emojis, name to tag, so a member who types :name: gets the emoji.
+             They come from Discord's cache, so this costs no API call
+    """
+    return {custom.name: str(custom) for custom in (getattr(guild, "emojis", None) or [])}
 
 
 @tree.command(
@@ -858,7 +907,7 @@ async def unwhitelist_emoji(interaction: discord.Interaction, emoji: str):
 
     async with get_db_connection(connection_pool) as connection:
         whitelist = server_config_repo.get_parameter_value(connection, interaction.guild_id, "whitelisted_emojis") or []
-        entry = validation.find_in_whitelist(whitelist, emoji)
+        entry = validation.find_in_whitelist(whitelist, emoji, guild_custom_emojis(interaction.guild))
 
         if entry is not None:
             whitelist.remove(entry)
