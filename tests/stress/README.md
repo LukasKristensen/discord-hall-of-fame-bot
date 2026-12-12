@@ -26,6 +26,7 @@ not wait.
 python tests/stress/reaction_storm.py --scenario spread
 python tests/stress/reaction_storm.py --scenario storm --events 2000 --concurrency 100
 python tests/stress/reaction_storm.py --scenario spread --concurrency 40 --pool-size 40
+python tests/stress/reaction_storm.py --scenario spread --events 600 --slow-server-latency 1.5 --connection-timeout 1
 ```
 
 ### The two scenarios test different things
@@ -41,6 +42,14 @@ connection held for the length of a Discord round trip.
 
 Run both. A change that helps one can hurt the other.
 
+**`--slow-server-latency`** makes every Discord call in the first server take that long, as if Discord
+were rate-limiting it. A reaction keeps its connection while it waits, so this is what tests the
+share of connections each server may hold (`reaction_connections_per_server` in `main.py`, or
+`--server-share` here). Pass `--server-share` equal to `--pool-size` to see the bot without it: the
+slow server takes every connection and other servers' reactions are dropped. With the share, only the
+slow server's own reactions wait or drop. Note that `storm` puts every hot message in that first
+server, so the share also caps how fast one very busy server is served.
+
 ### What it checks
 
 Beyond throughput and latency it asserts four invariants, and exits non-zero if any break:
@@ -52,6 +61,8 @@ Beyond throughput and latency it asserts four invariants, and exits non-zero if 
 | No stale counts on the board | After the storm settles, the count stored for a featured message must equal its real reaction count. This is the guarantee the locks exist to provide. |
 | Nothing missed the board | A message that ended up over the threshold must have reached the board. Nothing revisits a message until somebody reacts to it again, so one that is skipped is not late, it is gone. |
 | No dropped events | An event the bot failed to process is a reaction the member made that the board never reflects. |
+| No server shares held | `KeyedSlots` deletes a server's share once nobody holds or waits for it, for the same reason as the locks. |
+| Nothing dropped outside a slow server | With `--slow-server-latency`, every other server must lose nothing. The slow server's own drops are expected and are shown apart. |
 
 The last three fail together, and the order matters when reading a failure: dropped events are the
 cause, stale counts and missed messages are what the members of a server actually see. Confirm which

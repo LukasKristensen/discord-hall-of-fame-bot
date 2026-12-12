@@ -805,6 +805,98 @@ class ConnectionSlotTests(MainTestCase):
         self.assertEqual(main.database_pool_size, acquired)
 
 
+class ServerReactionShareTests(MainTestCase):
+    """
+    A reaction holds its connection while Discord rate-limits it. Without a share per server, one
+    rate-limited server held every connection and every other server's reactions were dropped.
+    """
+
+    SLOW_GUILD = GUILD_ID
+    QUIET_GUILD = 201
+
+    def setUp(self):
+        super().setUp()
+        self.set_server_classes([self.SLOW_GUILD, self.QUIET_GUILD])
+        self.pool = FakePool()
+        self.patch(main, "connection_pool", self.pool)
+        self.patch(main, "bot", None)
+        self.patch(main, "connection_slots", asyncio.Semaphore(3))
+        self.patch(main, "message_locks", main.concurrency.KeyedLocks())
+        self.patch(main, "server_reaction_slots", main.concurrency.KeyedSlots(2))
+        self.release = asyncio.Event()
+        self.in_flight = {}
+        self.peak = {}
+        self.handled = []
+        self.levels = []
+
+        async def handle(payload, _bot, _connection, _server_class):
+            guild_id = payload.guild_id
+            self.in_flight[guild_id] = self.in_flight.get(guild_id, 0) + 1
+            self.peak[guild_id] = max(self.peak.get(guild_id, 0), self.in_flight[guild_id])
+            try:
+                if guild_id == self.SLOW_GUILD:
+                    # Stands in for discord.py sleeping out a rate limit with the connection held
+                    await self.release.wait()
+                self.handled.append(payload.message_id)
+            finally:
+                self.in_flight[guild_id] -= 1
+
+        self.patch(main.events, "on_raw_reaction", handle)
+
+        async def record_log(_bot, message, *args, **kwargs):
+            self.logged.append(str(message))
+            self.levels.append(kwargs.get("log_level"))
+
+        self.patch(utils, "logging", record_log)
+
+    @staticmethod
+    def payload(guild_id, message_id):
+        return types.SimpleNamespace(guild_id=guild_id, message_id=message_id, channel_id=1, user_id=2,
+                                     member=None)
+
+    def react(self, guild_id, message_id):
+        return asyncio.create_task(main.handle_raw_reaction(self.payload(guild_id, message_id), "on_raw_reaction_add"))
+
+    async def test_a_rate_limited_server_leaves_connections_for_the_others(self):
+        slow = [self.react(self.SLOW_GUILD, message_id) for message_id in range(10, 16)]
+        await asyncio.sleep(0.01)
+
+        await asyncio.wait_for(main.handle_raw_reaction(self.payload(self.QUIET_GUILD, 99), "on_raw_reaction_add"), 0.5)
+
+        self.assertIn(99, self.handled)
+        self.assertEqual(2, self.peak[self.SLOW_GUILD])
+        self.release.set()
+        await asyncio.gather(*slow)
+
+    async def test_every_reaction_of_the_slow_server_is_handled_once_it_frees_up(self):
+        slow = [self.react(self.SLOW_GUILD, message_id) for message_id in range(10, 16)]
+        await asyncio.sleep(0.01)
+        self.release.set()
+        await asyncio.gather(*slow)
+
+        self.assertEqual(sorted(range(10, 16)), sorted(self.handled))
+        self.assertEqual(0, main.server_reaction_slots.active_keys())
+        self.assertEqual(6, self.pool.returned)
+
+    async def test_waiting_past_the_share_is_an_ordinary_error_for_that_server(self):
+        """Only that server is held up, so it must not page anyone about the database."""
+        self.patch(main, "connection_wait_timeout_seconds", 0.02)
+        slow = [self.react(self.SLOW_GUILD, message_id) for message_id in (10, 11)]
+        await asyncio.sleep(0.01)
+
+        await main.handle_raw_reaction(self.payload(self.SLOW_GUILD, 12), "on_raw_reaction_add")
+
+        self.assertNotIn(12, self.handled)
+        self.assertTrue(any("behind this server's other reactions" in entry for entry in self.logged))
+        self.assertNotIn(log_type.CRITICAL, self.levels)
+        self.assertFalse(any(entry.startswith("Error in on_raw_reaction_add") for entry in self.logged))
+        self.release.set()
+        await asyncio.gather(*slow)
+
+    def test_the_share_leaves_room_for_other_servers(self):
+        self.assertLess(main.reaction_connections_per_server, main.database_pool_size)
+
+
 class CommandTestCase(MainTestCase):
     """A loaded bot with this server set up and a pool whose writes are recorded rather than run."""
 

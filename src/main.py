@@ -64,6 +64,13 @@ connection_slots = asyncio.Semaphore(database_pool_size)
 # without limit; giving up is still visible in the log, where waiting quietly would not be
 connection_wait_timeout_seconds = 30
 
+# How many of those connections one server's reactions may hold at once. A reaction keeps its
+# connection while Discord makes it wait out a rate limit, so a busy server being rate-limited used
+# to hold all of them, and every other server's reactions were dropped waiting (8 December 2026, for
+# 17 minutes). With a share each, a rate-limited server only slows its own reactions. Reactions on
+# the same message already run one at a time, so this caps a server's different messages in flight
+reaction_connections_per_server = 4
+
 
 def create_connection_pool():
     """
@@ -76,6 +83,7 @@ def create_connection_pool():
         **environment.database_settings())
 
 message_locks = concurrency.KeyedLocks()
+server_reaction_slots = concurrency.KeyedSlots(reaction_connections_per_server)
 # Per member, not per server, so a limit follows the member into DMs and every server, user installs
 # included. Cleared by the daily task
 daily_command_cooldowns = {}
@@ -497,8 +505,17 @@ async def handle_raw_reaction(payload: discord.RawReactionActionEvent, event_nam
         try:
             server_class = server_classes[payload.guild_id]
 
-            async with get_db_connection(connection_pool) as connection:
-                await events.on_raw_reaction(payload, bot, connection, server_class)
+            # The server's share is taken before a connection, so reactions queued behind a slow server
+            # wait here, holding nothing the other servers need
+            async with server_reaction_slots.acquire(payload.guild_id, timeout=connection_wait_timeout_seconds):
+                async with get_db_connection(connection_pool) as connection:
+                    await events.on_raw_reaction(payload, bot, connection, server_class)
+        except concurrency.SlotWaitTimeout:
+            # Only this server's reactions are held up, most likely by Discord rate-limiting it, so it
+            # is an ordinary error rather than a page about the database
+            await utils.logging(bot, f"A reaction waited {connection_wait_timeout_seconds} seconds behind "
+                                     f"this server's other reactions and was dropped",
+                                payload.guild_id, log_level=log_type.ERROR, validate_for_duplicates=True)
         except Exception as e:
             await utils.logging(bot, f"Error in {event_name}: {e}", payload.guild_id, validate_for_duplicates=True)
 
@@ -1920,6 +1937,7 @@ if __name__ == "__main__":
         # of wait, so both are made fresh for each run
         connection_slots = asyncio.Semaphore(database_pool_size)
         message_locks = concurrency.KeyedLocks()
+        server_reaction_slots = concurrency.KeyedSlots(reaction_connections_per_server)
         try:
             bot.run(TOKEN)
         except Exception as e:
