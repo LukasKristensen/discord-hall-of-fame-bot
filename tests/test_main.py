@@ -182,6 +182,9 @@ class MainTestCase(unittest.IsolatedAsyncioTestCase):
         self.original_cache = utils.recently_logged_messages
         utils.recently_logged_messages = ExpiringSet(ttl_seconds=600)
         self.addCleanup(self.restore_cache)
+        # Its window would otherwise carry from one test into the next
+        self.patch(main, "connection_drops", main.concurrency.DropReport(utils.duplicate_log_window_seconds,
+                                                                         main.report_connection_drops))
 
     def restore_cache(self):
         utils.recently_logged_messages = self.original_cache
@@ -789,6 +792,64 @@ class ConnectionSlotTests(MainTestCase):
 
         self.assertTrue(any("gave up" in entry for entry in self.logged))
 
+    async def test_gives_up_with_a_timeout_of_its_own(self):
+        """So the reaction handler can tell it apart, and callers catching a timeout still do."""
+        self.size_the_pool(0)
+        self.patch(main, "connection_wait_timeout_seconds", 0.01)
+        with self.assertRaises(main.concurrency.ConnectionWaitTimeout) as raised:
+            async with main.get_db_connection(self.pool):
+                pass
+
+        self.assertIsInstance(raised.exception, asyncio.TimeoutError)
+
+    async def give_up(self, times):
+        for _ in range(times):
+            with self.assertRaises(asyncio.TimeoutError):
+                async with main.get_db_connection(self.pool):
+                    pass
+
+    async def test_pages_once_per_window_with_how_many_gave_up(self):
+        """
+        On 8 December 2026 the page went out twice in 17 minutes, held back as a repeat, and nothing
+        said how many reactions were dropped in between
+        """
+        self.size_the_pool(0)
+        self.patch(main, "connection_wait_timeout_seconds", 0.01)
+        now = [1000.0]
+        self.patch(main, "connection_drops", main.concurrency.DropReport(
+            utils.duplicate_log_window_seconds, main.report_connection_drops, clock=lambda: now[0]))
+        levels = []
+
+        async def record_log(_bot, message, *_args, **kwargs):
+            self.logged.append(str(message))
+            levels.append(kwargs.get("log_level"))
+
+        self.patch(utils, "logging", record_log)
+
+        await self.give_up(3)
+        self.assertEqual(1, len(self.logged))
+        self.assertIn("gave up 1 time since", self.logged[0])
+
+        now[0] += utils.duplicate_log_window_seconds
+        await self.give_up(1)
+
+        self.assertEqual(2, len(self.logged))
+        self.assertIn("gave up 3 times since", self.logged[1])
+        self.assertEqual([log_type.CRITICAL, log_type.CRITICAL], levels)
+
+    async def test_the_count_is_sent_when_the_window_ends_without_another_drop(self):
+        """The end of an outage would otherwise wait for the next one to be reported."""
+        self.size_the_pool(0)
+        self.patch(main, "connection_wait_timeout_seconds", 0.01)
+        self.patch(main, "connection_drops", main.concurrency.DropReport(0.05, main.report_connection_drops))
+
+        await self.give_up(3)
+        self.assertEqual(1, len(self.logged))
+        await asyncio.sleep(0.1)
+
+        self.assertEqual(2, len(self.logged))
+        self.assertIn("gave up 2 times since", self.logged[1])
+
     async def test_the_queue_is_sized_to_the_pool_behind_it(self):
         """Longer than the pool and psycopg2 raises again; shorter and connections sit unused."""
         acquired = 0
@@ -892,6 +953,30 @@ class ServerReactionShareTests(MainTestCase):
         self.assertFalse(any(entry.startswith("Error in on_raw_reaction_add") for entry in self.logged))
         self.release.set()
         await asyncio.gather(*slow)
+
+    async def test_a_reaction_dropped_waiting_for_a_connection_is_paged_once_and_not_logged_blank(self):
+        """
+        The page already says it, and the second line read "Error in on_raw_reaction_add: " with nothing
+        after it, since a timeout has no text
+        """
+        self.patch(main, "connection_wait_timeout_seconds", 0.02)
+        self.patch(main, "connection_slots", asyncio.Semaphore(0))
+
+        await main.handle_raw_reaction(self.payload(self.QUIET_GUILD, 99), "on_raw_reaction_add")
+
+        self.assertNotIn(99, self.handled)
+        self.assertEqual(1, len(self.logged))
+        self.assertIn("gave up 1 time", self.logged[0])
+        self.assertEqual([log_type.CRITICAL], self.levels)
+
+    async def test_an_error_with_no_text_is_logged_by_its_type(self):
+        async def fail(*_args):
+            raise ValueError()
+
+        self.patch(main.events, "on_raw_reaction", fail)
+        await main.handle_raw_reaction(self.payload(self.QUIET_GUILD, 99), "on_raw_reaction_add")
+
+        self.assertIn("Error in on_raw_reaction_add: ValueError", self.logged)
 
     def test_the_share_leaves_room_for_other_servers(self):
         self.assertLess(main.reaction_connections_per_server, main.database_pool_size)
@@ -1414,6 +1499,77 @@ class CommandErrorHandlerTests(MainTestCase):
         await main.on_app_command_error(interaction, discord.app_commands.NoPrivateMessage())
 
         self.assertEqual([messages.GUILD_ONLY], interaction.response.messages)
+
+
+class BlankErrorLineTests(MainTestCase):
+    """
+    A timeout has no text, so "Error in ...: {e}" logged nothing after the colon (8 December 2026,
+    about 40 such lines). Each of these names the error's type instead
+    """
+
+    @staticmethod
+    async def time_out(*_args, **_kwargs):
+        raise asyncio.TimeoutError()
+
+    def test_describes_an_error_by_its_text(self):
+        self.assertEqual("the query failed", utils.describe_error(RuntimeError("the query failed")))
+
+    def test_describes_an_error_without_text_by_its_type(self):
+        self.assertEqual("TimeoutError", utils.describe_error(asyncio.TimeoutError()))
+
+    async def test_on_message(self):
+        self.set_server_classes([GUILD_ID])
+        self.patch(main, "bot", types.SimpleNamespace(user=FakeUser(user_id=1)))
+        self.patch(main.events, "on_message", self.time_out)
+        message = types.SimpleNamespace(author=FakeUser(user_id=77), guild=FakeGuild(), content="hello",
+                                        mentions=[], reference=None, type=None)
+
+        await main.on_message(message)
+
+        self.assertEqual(["Error in on_message: TimeoutError"], self.logged)
+
+    async def test_on_raw_message_edit(self):
+        self.set_server_classes([GUILD_ID])
+        self.patch(main.events, "on_raw_message_edit", self.time_out)
+
+        await main.on_raw_message_edit(types.SimpleNamespace(guild_id=GUILD_ID))
+
+        self.assertEqual(["Error in on_raw_message_edit: TimeoutError"], self.logged)
+
+    async def test_a_reaction_event(self):
+        self.patch(utils, "validate_message", self.time_out)
+
+        await main.events.on_raw_reaction(types.SimpleNamespace(guild_id=GUILD_ID), None, None, None)
+
+        self.assertEqual(["Error in reaction event: TimeoutError"], self.logged)
+
+    async def test_a_command(self):
+        command = types.SimpleNamespace(name="leaderboard", qualified_name="leaderboard")
+        error = discord.app_commands.CommandInvokeError(command, asyncio.TimeoutError())
+
+        interaction = FakeInteraction()
+        await main.on_app_command_error(interaction, error)
+
+        self.assertEqual([f"Error in /{interaction.command.name}: TimeoutError"], self.logged)
+
+    def test_no_error_line_logs_the_bare_exception(self):
+        """Any "Error in" line added later goes through describe_error too."""
+        import ast
+        import pathlib
+
+        for path in sorted((pathlib.Path(__file__).parent.parent / "src").rglob("*.py")):
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+                if not (isinstance(node, ast.Call) and getattr(node.func, "attr", "") == "logging"
+                        and len(node.args) > 1 and isinstance(node.args[1], ast.JoinedStr)):
+                    continue
+                text = node.args[1]
+                first = text.values[0] if text.values else None
+                if not (isinstance(first, ast.Constant) and str(first.value).startswith("Error")):
+                    continue
+                for part in text.values:
+                    if isinstance(part, ast.FormattedValue) and isinstance(part.value, ast.Name):
+                        with self.subTest(file=path.name, line=node.lineno):
+                            self.assertNotIn(part.value.id, ("e", "error", "original", "exception"))
 
 
 class CommandContextTests(unittest.TestCase):
