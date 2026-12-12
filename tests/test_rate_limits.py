@@ -274,18 +274,95 @@ class CommandErrorTests(MainTestCase):
 
 
 class LeaderboardTests(CommandTestCase):
-    async def test_a_rate_limited_leaderboard_says_so_and_starts_no_cooldown(self):
+    def setUp(self):
+        super().setUp()
+        self.calls = []
+
+        async def record_log(_bot, message, *args, **kwargs):
+            self.logged.append(str(message))
+            self.calls.append(kwargs)
+
+        self.patch(utils, "logging", record_log)
+        self.patch(main, "daily_command_cooldowns", {})
+        self.waits = iter([41.5, 57.25])
+
         async def fail(interaction, *_args):
             await interaction.response.defer()
-            raise rate_limited()
+            raise rate_limited(next(self.waits))
 
         self.patch(main.commands, "server_leaderboard", fail)
-        self.patch(main, "daily_command_cooldowns", {})
+
+    async def test_a_rate_limited_leaderboard_says_so_and_starts_no_cooldown(self):
         interaction = FakeInteraction()
         await main.leaderboard.callback(interaction)
 
         self.assertEqual([messages.COMMAND_RATE_LIMITED], interaction.followup.messages)
         self.assertFalse(main.on_daily_cooldown(interaction.user.id, "leaderboard"))
+
+    async def test_retries_log_the_same_line_whatever_the_wait(self):
+        """No cooldown is started, so a member may retry through a long rate limit."""
+        await main.leaderboard.callback(FakeInteraction())
+        await main.leaderboard.callback(FakeInteraction())
+
+        errors = [entry for entry in self.logged if "used in a server" not in entry]
+        self.assertEqual(2, len(errors))
+        self.assertEqual(1, len(set(errors)))
+        self.assertNotIn("41.5", errors[0])
+        self.assertTrue(all(kwargs.get("validate_for_duplicates") for kwargs, entry in zip(self.calls, self.logged)
+                            if entry in errors))
+
+
+class CommandSyncTests(MainTestCase):
+    """The commands are synced once a boot, in events.bot_login, where a rate limit is an ordinary error."""
+
+    def setUp(self):
+        super().setUp()
+        self.levels = []
+
+        async def record_log(_bot, message, *args, **kwargs):
+            self.logged.append(str(message))
+            self.levels.append(kwargs.get("log_level"))
+
+        self.patch(utils, "logging", record_log)
+
+        async def nothing(*_args, **_kwargs):
+            return None
+
+        self.syncs = 0
+
+        async def sync():
+            self.syncs += 1
+            raise rate_limited()
+
+        self.patch(main, "tree", types.SimpleNamespace(sync=sync))
+        self.patch(main.events, "post_wrapped", nothing)
+        async def no_new_servers(*_args):
+            return {}
+
+        self.patch(main.events, "check_for_new_server_classes", no_new_servers)
+        self.patch(main, "bot", types.SimpleNamespace(user="Hall Of Fame", add_view=lambda _view: None,
+                                                      add_dynamic_items=lambda *_items: None,
+                                                      change_presence=nothing,
+                                                      guilds=[types.SimpleNamespace(member_count=40)]))
+        self.patch(main, "connection_pool", FakePool())
+        self.patch(main, "setup_databases", lambda _connection: None)
+        self.patch(main.server_config_repo, "get_server_classes", lambda _connection: {GUILD_ID: build_server()})
+        self.patch(main, "bot_loaded", False)
+        self.patch(main, "server_classes", {})
+        self.patch(main, "daily_task", types.SimpleNamespace(start=lambda: None))
+        self.patch(main, "rotate_presence", types.SimpleNamespace(is_running=lambda: True, start=lambda: None))
+
+    async def test_syncs_once_a_boot(self):
+        await main.on_ready()
+
+        self.assertEqual(1, self.syncs)
+
+    async def test_a_rate_limited_sync_does_not_page_the_developer(self):
+        await main.on_ready()
+
+        self.assertTrue(main.bot_loaded)
+        self.assertTrue(any(entry.startswith("Failed to sync commands") for entry in self.logged))
+        self.assertNotIn(log_type.CRITICAL, self.levels)
 
 
 class SetHallOfFameChannelTests(CommandTestCase):

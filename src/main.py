@@ -393,10 +393,9 @@ async def on_ready():
 
         await events.post_wrapped()
         daily_task.start()
-
-        # Ensure commands are registered
-        await tree.sync()
-        await utils.logging(bot, "Command tree synced", log_level=log_type.SYSTEM)
+        # The commands were synced once already, in events.bot_login above, and nothing since changes them.
+        # A second global sync here only spent that endpoint's rate limit, and once a long rate limit raised,
+        # it reached the handler below and paged the developer
     except Exception as e:
         await utils.logging(bot, f"Error in on_ready: {e}", log_level=log_type.CRITICAL)
 
@@ -532,6 +531,16 @@ async def handle_raw_reaction(payload: discord.RawReactionActionEvent, event_nam
             await utils.logging(bot, f"Error in {event_name}: {e}", payload.guild_id, validate_for_duplicates=True)
 
 
+async def log_rate_limited_command(command_name: str, guild_id):
+    """
+    Log a command that Discord rate-limited past discord_rate_limit_wait_seconds. Without the wait, which
+    differs every time, so a member retrying during a long rate limit collapses into one line per server
+    """
+    await utils.logging(bot, f"Discord rate-limited /{command_name} past {discord_rate_limit_wait_seconds} "
+                             f"seconds, so it was not finished", guild_id,
+                        log_level=log_type.ERROR, validate_for_duplicates=True)
+
+
 @tree.error
 async def on_app_command_error(interaction: discord.Interaction, error: app_commands.AppCommandError):
     """
@@ -546,10 +555,7 @@ async def on_app_command_error(interaction: discord.Interaction, error: app_comm
     elif isinstance(getattr(error, "original", None), discord.RateLimited):
         content = messages.COMMAND_RATE_LIMITED
         command_name = interaction.command.name if interaction.command is not None else "unknown"
-        # Without the wait in it, so repeats collapse into one line per server
-        await utils.logging(bot, f"Discord rate-limited /{command_name} past {discord_rate_limit_wait_seconds} "
-                                 f"seconds, so it was not finished", interaction.guild_id,
-                            log_level=log_type.ERROR, validate_for_duplicates=True)
+        await log_rate_limited_command(command_name, interaction.guild_id)
     else:
         content = messages.COMMAND_FAILED
         command_name = interaction.command.name if interaction.command is not None else "unknown"
@@ -1757,12 +1763,16 @@ async def leaderboard(interaction: discord.Interaction):
     async with get_db_connection(connection_pool) as connection:
         try:
             await commands.server_leaderboard(interaction, connection, month_emoji, all_time_emoji)
+        except discord.RateLimited:
+            # It looks up a member per place, so a busy server is the likeliest to be rate-limited. No
+            # cooldown is started, so a member may retry, and each retry must not post a line of its own
+            await log_rate_limited_command("leaderboard", interaction.guild_id)
+            await send_error(interaction, messages.COMMAND_RATE_LIMITED)
+            return
         except Exception as e:
             await utils.logging(bot, f"Error in leaderboard command: {e}", interaction.guild_id)
-            # The command was deferred, so without this the member is left watching it think forever.
-            # It looks up a member per place, so a busy server is the likeliest to be rate-limited
-            await send_error(interaction, messages.COMMAND_RATE_LIMITED if isinstance(e, discord.RateLimited)
-                             else messages.COMMAND_FAILED)
+            # The command was deferred, so without this the member is left watching it think forever
+            await send_error(interaction, messages.COMMAND_FAILED)
             return
 
     # Only put the command on cooldown once it actually produced a leaderboard
