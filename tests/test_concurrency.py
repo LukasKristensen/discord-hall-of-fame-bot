@@ -157,10 +157,6 @@ class KeyedSlotsTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(1, concurrency.KeyedSlots(0).limit)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class DropReportTests(unittest.IsolatedAsyncioTestCase):
     """
     The log collapses repeats, so the page about dropped events went out twice in 17 minutes on
@@ -264,3 +260,59 @@ class DropReportTests(unittest.IsolatedAsyncioTestCase):
         await asyncio.sleep(0.1)
 
         self.assertEqual([1, 2], reports)
+
+    async def test_a_report_sent_after_the_window_replaces_the_one_waiting_for_it(self):
+        """
+        Drop, the window passes, drop, drop: the second report goes out at once, and the one held from
+        the first window must not wake and send the third drop less than a window later
+        """
+        now = [0.0]
+        reports = []
+
+        async def report(count):
+            reports.append(count)
+
+        drops = concurrency.DropReport(0.05, report, clock=lambda: now[0])
+        await drops.drop()
+        now[0] = 0.01
+        await drops.drop()
+        now[0] = 0.06
+        await drops.drop()
+        now[0] = 0.07
+        await drops.drop()
+        self.assertEqual([1, 2], reports)
+
+        await asyncio.sleep(0.1)
+        self.assertEqual([1, 2], reports)
+        self.assertEqual(1, drops.pending)
+
+        now[0] = 0.11
+        await asyncio.sleep(0.1)
+        self.assertEqual([1, 2, 1], reports)
+
+    async def test_a_held_report_waits_out_a_window_moved_on_while_it_slept(self):
+        """However the held report and a later one interleave, two never go out within one window."""
+        now = [0.0]
+        reports = []
+
+        async def report(count):
+            reports.append(count)
+
+        drops = concurrency.DropReport(0.05, report, clock=lambda: now[0])
+        await drops.drop()
+        await drops.drop()
+        # A report sent behind the held one's back, as a drop arriving as it wakes would
+        now[0] = 0.04
+        await drops._send()
+        now[0] = 0.05
+        await drops.drop()
+        await asyncio.sleep(0.1)
+
+        self.assertEqual([1, 1], reports)
+        now[0] = 0.09
+        await asyncio.sleep(0.1)
+        self.assertEqual([1, 1, 1], reports)
+
+
+if __name__ == "__main__":
+    unittest.main()

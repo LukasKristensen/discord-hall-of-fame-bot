@@ -90,6 +90,11 @@ class DropReport:
         self._pending += 1
         now = self._clock()
         if self._last_reported is None or now - self._last_reported >= self.window_seconds:
+            # A report still waiting from the last window is covered by this one. Left running, it would
+            # wake and send whatever dropped next, less than a window after this
+            if self._flush_task is not None and not self._flush_task.done():
+                self._flush_task.cancel()
+            self._flush_task = None
             await self._send()
         elif self._flush_task is None or self._flush_task.done():
             # A task that is done without having run to the end belonged to a loop that has stopped
@@ -108,6 +113,11 @@ class DropReport:
 
     async def _flush_later(self, delay: float):
         await asyncio.sleep(delay)
+        # A report sent while this slept moves the deadline on, so the window is checked again
+        remaining = self._last_reported + self.window_seconds - self._clock()
+        while remaining > 0:
+            await asyncio.sleep(remaining)
+            remaining = self._last_reported + self.window_seconds - self._clock()
         self._flush_task = None
         if self._pending:
             await self._send()
