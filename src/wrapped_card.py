@@ -146,13 +146,15 @@ def build_summary(row: dict, totals: dict) -> Summary:
     emojis = json.loads(row.get("most_used_emojis") or "{}")
     channels = json.loads(row.get("most_used_channels") or "{}")
     ranks = json.loads(row.get("user_ranks") or "{}")
+    # One for each member who reacted to each of the member's posts, as the fan list counts them
+    received = sum(fans.values())
     # Everyone who is both a fan and someone the member is a fan of; the one with the most reactions both ways
     both_ways = [member for member in fans if member in fan_of]
     co_star = max(both_ways, key=lambda member: (fans[member] + fan_of[member], -int(member)), default=None)
     return Summary(
         guild_id=row["guild_id"], user_id=row["user_id"], year=row["year"],
         posts=row.get("hof_message_posts") or 0,
-        reactions_received=sum(fans.values()),
+        reactions_received=received,
         reactions_given=row.get("reaction_count") or 0,
         messages_sent=row.get("messages_sent"),
         rank=ranks.get("hallOfFameMessagePosts"),
@@ -170,7 +172,7 @@ def build_summary(row: dict, totals: dict) -> Summary:
         loyal_fans=sum(1 for count in fans.values() if count >= LOYAL_VISITS),
         co_star=(int(co_star), fans[co_star], fan_of[co_star]) if co_star is not None else None,
         rank_values={"hallOfFameMessagePosts": row.get("hof_message_posts") or 0,
-                     "usersFans": sum(fans.values()), "fanOfUsers": sum(fan_of.values()),
+                     "usersFans": received, "fanOfUsers": sum(fan_of.values()),
                      "mostUsedEmojis": sum(emojis.values()), "mostUsedChannels": len(channels)},
     )
 
@@ -460,12 +462,30 @@ async def fetch_best_post(guild, summary: Summary):
     return await fetch_post(guild, summary.best_post_channel_id, summary.best_post_message_id)
 
 
+async def find_channel(guild, channel_id: int):
+    """
+    Where a post was written: a text channel, a voice or stage channel's chat, or a thread, a forum's posts
+    included. Threads that were archived are not kept by discord.py, so they are asked for. None when the channel is
+    gone or out of the bot's reach, or cannot hold messages
+    :raises discord.HTTPException: When Discord could not be asked, which a later try may not meet
+    """
+    channel = guild.get_channel_or_thread(channel_id)
+    if channel is None:
+        try:
+            channel = await guild.fetch_channel(channel_id)
+        except (discord.NotFound, discord.Forbidden):
+            return None
+    return channel if hasattr(channel, "fetch_message") else None
+
+
 async def fetch_post(guild, channel_id: int | None, message_id: int | None):
     """A post's message, read from Discord. None when it is gone or out of reach"""
-    channel = guild.get_channel(channel_id) if channel_id else None
-    if channel is None or not message_id:
+    if not channel_id or not message_id:
         return None
     try:
+        channel = await find_channel(guild, channel_id)
+        if channel is None:
+            return None
         return await channel.fetch_message(message_id)
     except (discord.HTTPException, discord.RateLimited):
         return None

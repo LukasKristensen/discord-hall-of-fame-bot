@@ -18,6 +18,10 @@ import commands as commands_module
 import wrapped_card
 
 users = {}
+# The members with a post on the server's board, in any year. Everyone else in users reacted to a post that year
+authors = set()
+# The members left out before the posts were read, because they asked not to be featured
+left_out = set()
 total_hall_of_fame_posts = 0
 # The year's posts Discord did not hand over for a reason a later run may not meet, such as an outage
 posts_not_read = 0
@@ -59,6 +63,7 @@ class User:
 def initialize_users(connection, guild_id: int):
     for user_id in hall_of_fame_message_repo.find_members_for_guild(connection, guild_id):
         users[user_id] = User(user_id)
+        authors.add(user_id)
 
 
 def leave_out_members_who_are_gone(still_members):
@@ -91,11 +96,19 @@ async def process_message_reactions(message: discord.Message, connection):
         user_author.mostReactedPost["reaction_count"] = highest_reaction_count
 
     for reaction in message.reactions:
-        for user_id in [user.id async for user in reaction.users()]:
-            if user_id not in users:
+        async for reactor in reaction.users():
+            if getattr(reactor, "bot", False):
                 continue
+            user_id = reactor.id
+            # Everyone who reacted is one of the author's fans, members without a featured post of their own
+            # included. Members who asked not to be featured are taken out of the fan lists when they are saved
             if user_id not in users_reacted:
                 users_reacted.append(user_id)
+            if user_id in left_out:
+                continue
+            # A member who reacted gets a Wrapped of their own, whether or not they were ever featured
+            if user_id not in users:
+                users[user_id] = User(user_id)
 
             user_reactor = users[user_id]
 
@@ -109,18 +122,17 @@ async def process_message_reactions(message: discord.Message, connection):
                 user_reactor.mostUsedEmojis[reaction.emoji] += 1
 
     for user_id in users_reacted:
-        user_reactor = users[user_id]
         # A member reacting to their own post is not their own fan, or Wrapped names them their biggest fan
-        if user_reactor.id == user_author.id:
+        if user_id == user_author.id:
             continue
 
-        # Feature: User's fans
-        if user_reactor.id not in user_author.usersFans:
-            user_author.usersFans[user_reactor.id] = 1
-        else:
-            user_author.usersFans[user_reactor.id] += 1
+        # Feature: User's fans, one for each of the author's posts they reacted to
+        user_author.usersFans[user_id] = user_author.usersFans.get(user_id, 0) + 1
 
-        # Feature: Fan of users
+        # Feature: Fan of users, for a reactor with a Wrapped of their own
+        user_reactor = users.get(user_id)
+        if user_reactor is None:
+            continue
         if user_author.id not in user_reactor.fanOfUsers:
             user_reactor.fanOfUsers[user_author.id] = 1
         else:
@@ -163,8 +175,13 @@ async def process_hof_messages_from_db(guild: discord.Guild, connection):
             continue
         channel_id = message['channel_id']
         message_id = message['message_id']
-        channel = guild.get_channel(channel_id)
-        if not isinstance(channel, discord.TextChannel):
+        try:
+            channel = await wrapped_card.find_channel(guild, channel_id)
+        except Exception:
+            # Discord could not be reached or answered with an error, which a later run may not meet
+            posts_not_read += 1
+            continue
+        if channel is None:
             continue
         try:
             message = await channel.fetch_message(message_id)
@@ -182,11 +199,10 @@ async def process_hof_messages_from_db(guild: discord.Guild, connection):
         user = users[message.author.id]
         user.credited_posts.append(message_id)
         await process_message_reactions(message, connection)
-        # Most used channels
-        if channel.id not in user.mostUsedChannels:
-            user.mostUsedChannels[channel.id] = 1
-        else:
-            user.mostUsedChannels[channel.id] += 1
+        # Most used channels. A post in a thread counts for the channel the thread is in, such as a forum, rather
+        # than for the thread, which is often one conversation
+        place = channel.parent_id if isinstance(channel, discord.Thread) and channel.parent_id else channel.id
+        user.mostUsedChannels[place] = user.mostUsedChannels.get(place, 0) + 1
     print(f"{len(users)} members with posts this year", flush=True)
     return users
 
@@ -429,6 +445,8 @@ async def main(guild_id: int, bot: commands.Bot, get_reaction_threshold: int, co
     # Wrapped runs server after server in one process. Without starting over, every member of the
     # servers done before would be saved again under this one, with their other servers' stats
     users.clear()
+    authors.clear()
+    left_out.clear()
     total_hall_of_fame_posts = 0
     posts_not_read = 0
     rankings = None
@@ -439,8 +457,11 @@ async def main(guild_id: int, bot: commands.Bot, get_reaction_threshold: int, co
     initialize_users(connection, guild_id)
     # A member who asked not to be featured is left out before anything is read from Discord, so their posts are
     # not fetched and their reactions are not counted. Asking while Wrapped runs is caught again below
-    for user_id in opt_out_repo.find_opted_out(connection, users):
+    # So is a member who deleted their data that year or since, whose reactions would otherwise bring them back
+    for user_id in (opt_out_repo.find_opted_out(connection, users)
+                    | hof_wrapped_repo.find_deleted_for_year(connection, version.WRAPPED_YEAR)):
         users.pop(user_id, None)
+        left_out.add(user_id)
     await process_hof_messages_from_db(guild, connection)
     # The bot was removed while the posts were read. Its posts are gone with the server, which says nothing
     # about the members, so nothing is saved rather than treating every one of them as having left
@@ -454,10 +475,12 @@ async def main(guild_id: int, bot: commands.Bot, get_reaction_threshold: int, co
         raise WrappedIncomplete(f"{posts_not_read} of the year's posts could not be read from Discord")
     # A member who deleted their data while the posts were read is left out. A member who asked not to be
     # featured keeps their earlier posts, but Wrapped records whose posts they reacted to, which is new data
-    # about them, so they are left out too. Checked after the posts were read, so asking while Wrapped runs
-    # counts
-    leave_out_members_who_are_gone(members_still_credited(connection, guild_id)
-                                   - opt_out_repo.find_opted_out(connection, users))
+    # about them, so they are left out too, whether they posted or only reacted. Checked after the posts were
+    # read, so asking while Wrapped runs counts
+    reactors = set(users) - authors
+    leave_out_members_who_are_gone((members_still_credited(connection, guild_id) | reactors)
+                                   - opt_out_repo.find_opted_out(connection, users)
+                                   - hof_wrapped_repo.find_deleted_for_year(connection, version.WRAPPED_YEAR))
 
     # Every member ever featured is read in, so a year without posts would still save a row for each of them,
     # all without a post. That year has no Wrapped, so nothing is saved and the server's is not announced.
@@ -557,7 +580,10 @@ def forget_members_who_deleted_meanwhile(connection, guild_id: int):
         # saved since are this server's alone and go the same way
         hof_wrapped_repo.delete_hof_wrapped_for_guild(connection, guild_id)
         return
-    for user_id in set(users) - members_still_credited(connection, guild_id):
+    # A member with a post is found by their posts' author changing, and anyone by the record of their deletion
+    deleted = ((set(users) & authors) - members_still_credited(connection, guild_id)) | (
+        set(users) & hof_wrapped_repo.find_deleted_for_year(connection, version.WRAPPED_YEAR))
+    for user_id in deleted:
         hof_wrapped_repo.delete_hof_wrapped_for_user_in_guild(connection, user_id, guild_id, version.WRAPPED_YEAR)
 
 def most_reacted_post(users) -> tuple[int, int, int] | None:
@@ -589,6 +615,17 @@ def most_reacted_post_text(post, jump_url: str, count: int) -> str:
     return "\n".join(f"> {line}" for line in quote.splitlines()) + f"\n{link}"
 
 
+def reactions_received(user) -> int:
+    """
+    The reactions a member's posts received, one for each member who reacted to each post, from their fan list.
+    A saved Wrapped row stores it as JSON
+    """
+    fans = user.get('users_fans') if isinstance(user, dict) else user.usersFans
+    if isinstance(fans, str):
+        fans = json.loads(fans or "{}")
+    return sum((fans or {}).values())
+
+
 def create_server_embed(guild, users, post=None):
     """
     The server's Wrapped, ending on its most reacted post: its words and its picture at the bottom, when the post
@@ -599,7 +636,7 @@ def create_server_embed(guild, users, post=None):
 
     # Aggregate totals
     total_posts = sum(user.get('hof_message_posts', 0) if isinstance(user, dict) else user.hallOfFameMessagePosts for user in user_list)
-    total_reactions = sum(user.get('reaction_count', 0) if isinstance(user, dict) else user.reactionCount for user in user_list)
+    total_reactions = sum(reactions_received(user) for user in user_list)
 
     # Aggregate most used channels
     channel_counts = {}

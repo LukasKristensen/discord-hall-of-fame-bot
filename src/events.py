@@ -9,7 +9,7 @@ from caches import ExpiringSet
 from translations import messages
 from enums import command_refs, log_type
 from repositories import (server_config_repo, hall_of_fame_message_repo, guild_lifecycle_event_repo,
-                          permission_warning_repo)
+                          permission_warning_repo, hof_wrapped_repo)
 
 # The daily sweep runs once per server the bot is in, so it is paced rather than run all at once:
 # a bounded number of servers are handled together, and any single one that hangs is abandoned so
@@ -302,6 +302,7 @@ async def daily_task(bot, connection, server_classes, dev_testing, borrow_connec
         # The development bot is in a handful of servers, so every other server would look departed
         await clean_up_departed_guilds(bot, connection, server_classes)
     await utils.logging(bot, f"Checked {len(server_classes)} servers for daily task")
+    hof_wrapped_repo.forget_old_deletions(connection)
     await update_user_database(bot, connection)
     await check_write_permissions_to_hall_of_fame_channel(bot, server_classes, connection)
 

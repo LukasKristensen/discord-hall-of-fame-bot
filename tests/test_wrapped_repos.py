@@ -158,8 +158,7 @@ class GlobalWrappedTotalsTests(unittest.TestCase):
         query = " ".join(connection.queries[0].split())
         self.assertTrue(query.endswith("GROUP BY counted.user_id"))
         self.assertNotIn("SELECT counted.user_id", query, "never who the numbers belong to")
-        self.assertEqual([{"year": 2026, "min_members": hof_wrapped_repo.GLOBAL_MIN_SERVER_MEMBERS}],
-                         connection.parameters)
+        self.assertEqual([{"year": 2026}], connection.parameters)
 
     def test_reads_one_member_by_field(self):
         connection = FakeConnection(row=(7, 20, 3, 3, 2, 7, 700))
@@ -179,7 +178,7 @@ class GlobalWrappedTotalsTests(unittest.TestCase):
                           "famePosts", "messagesSent"], list(hof_wrapped_repo.GLOBAL_FIELDS))
 
     def test_leaves_out_who_and_what_should_not_count(self):
-        """Servers left out of totals across servers, small servers, opted-out members and hidden totals"""
+        """Servers left out of totals across servers, opted-out members and hidden totals"""
         for read in (lambda connection: hof_wrapped_repo.get_global_wrapped_totals(connection, 2026),
                      lambda connection: hof_wrapped_repo.get_member_global_wrapped(connection, 77, 2026)):
             connection = FakeConnection(row=None, rows=[])
@@ -187,7 +186,6 @@ class GlobalWrappedTotalsTests(unittest.TestCase):
             query = " ".join(connection.queries[0].split())
 
             self.assertIn("COALESCE(server_configs.count_in_global_profiles, TRUE)", query)
-            self.assertIn("HAVING COUNT(*) >= %(min_members)s", query)
             self.assertIn("NOT EXISTS (SELECT 1 FROM opted_out_member", query)
             self.assertIn("NOT EXISTS (SELECT 1 FROM hidden_global_profile", query)
 
@@ -249,11 +247,11 @@ class InsertHofWrappedTests(unittest.TestCase):
         self.assertEqual((hof_wrapped_repo.FAN_LISTS_LOCK,), connection.parameters[0])
 
     def test_the_member_is_both_looked_up_and_stored(self):
-        """Once to check whether they opted out, once as the row's member."""
+        """Once to check whether they opted out, once whether they deleted their data, once as the row's member."""
         connection = FakeConnection()
         hof_wrapped_repo.insert_hof_wrapped(connection, **insert_arguments())
 
-        self.assertEqual(2, connection.queries[1].count("%(user_id)s"))
+        self.assertEqual(3, connection.queries[1].count("%(user_id)s"))
 
     def test_replaces_a_wrapped_that_was_generated_before(self):
         """Generation can be run again for a year, and must not leave two rows for one member."""

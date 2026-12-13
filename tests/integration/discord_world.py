@@ -40,6 +40,9 @@ class Guild:
         self.default_role = types.SimpleNamespace(id=guild_id)
         # By ID for get_channel. Discord's guild.channels is a list, which the setup check walks
         self.channels_by_id = {}
+        # Threads discord.py keeps, and archived ones it does not, which only fetch_channel finds
+        self.threads_by_id = {}
+        self.archived_threads_by_id = {}
         self.created_channels = []
         # Where the bot would post a notice when setting the server up fails; none unless a test adds one
         self.text_channels = []
@@ -55,6 +58,15 @@ class Guild:
 
     def get_channel(self, channel_id):
         return self.channels_by_id.get(channel_id)
+
+    def get_channel_or_thread(self, channel_id):
+        return self.channels_by_id.get(channel_id) or self.threads_by_id.get(channel_id)
+
+    async def fetch_channel(self, channel_id):
+        channel = self.get_channel_or_thread(channel_id) or self.archived_threads_by_id.get(channel_id)
+        if channel is None:
+            raise not_found("Unknown Channel")
+        return channel
 
     async def fetch_member(self, user_id):
         if user_id not in self.members:
@@ -98,6 +110,30 @@ class Message:
                 reaction.user_ids = [user for user in reaction.user_ids if user not in user_ids]
                 reaction.count = len(reaction.user_ids)
         self.reactions = [reaction for reaction in self.reactions if reaction.count]
+
+
+class SourceThread(discord.Thread):
+    """A thread in a source channel, such as a forum post, kept by discord.py unless it was archived"""
+
+    def __init__(self, thread_id, parent, archived=False):
+        self.id = thread_id
+        self.guild = parent.guild
+        self.parent_id = parent.id
+        self.name = f"thread-{thread_id}"
+        self.archived = archived
+        self.messages = {}
+        threads = parent.guild.archived_threads_by_id if archived else parent.guild.threads_by_id
+        threads[thread_id] = self
+
+    async def fetch_message(self, message_id):
+        if message_id not in self.messages:
+            raise not_found()
+        return self.messages[message_id]
+
+    def add(self, message_id, author, created_at=None, attachments=()):
+        message = Message(message_id, self, author, created_at=created_at, attachments=attachments)
+        self.messages[message_id] = message
+        return message
 
 
 class SourceChannel(discord.TextChannel):

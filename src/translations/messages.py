@@ -289,6 +289,8 @@ MY_DATA_NOT_FEATURED = ("🚫 New messages of yours are not featured: since you 
                         "reposted to any board or stored. Hall of Fame keeps your user ID and that date, because "
                         "otherwise it would have no way to know to skip your messages.")
 MY_DATA_EARLIER_KEPT = "Your earlier posts and statistics are kept until you delete them with **Delete my data**."
+MY_DATA_DELETED = ("🗑️ You deleted your data ({since}). Hall of Fame keeps your user ID and that date until the "
+                   "end of {until}, so Hall of Fame Wrapped does not build you again from your reactions.")
 MY_DATA_FOOTER = ("Message text, images and your username are never stored. "
                   "Privacy policy: <" + PRIVACY_POLICY_URL + ">")
 MY_DATA_DOWNLOAD_BUTTON = "Download my data"
@@ -386,9 +388,10 @@ PRESENCE_WRAPPED_TEASER = "⏳ Hall of Fame Wrapped is coming - one more month t
 WRAPPED_NONE_FOR_SERVER = ("**This server has no Hall of Fame Wrapped {year}.** Wrapped is made each December for "
                            "servers with at least one message on their board. Wrapped {next_year} arrives in "
                            "December {next_year}.")
-WRAPPED_NONE_FOR_MEMBER = ("**You are not in this server's Hall of Fame Wrapped {year}**, because no message on its "
-                           "board was credited to you when it was made. Wrapped {next_year} arrives in December "
-                           "{next_year} and includes every member with a message on the board by then.")
+WRAPPED_NONE_FOR_MEMBER = ("**You are not in this server's Hall of Fame Wrapped {year}**, because you had no message "
+                           "on its board and had reacted to none of its {year} posts when it was made. Wrapped "
+                           "{next_year} arrives in December {next_year} and includes every member with a message on "
+                           "the board or a reaction on one of that year's posts.")
 # When WRAPPED_YEAR is moved on before its December, no server can have that Wrapped yet
 WRAPPED_NOT_OUT_YET = ("**Hall of Fame Wrapped {year} is not out yet.** It arrives in December {year} for every "
                        "server with at least one message on its board.")

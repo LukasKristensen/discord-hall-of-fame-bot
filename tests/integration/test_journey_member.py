@@ -287,7 +287,7 @@ class WrappedTests(JourneyTestCase):
         in_the_year = datetime.datetime(version.WRAPPED_YEAR, 6, 1, tzinfo=datetime.timezone.utc)
         message = self.general.add(1, AUTHOR)
         await self.react(message, *FANS[:3])
-        # A fan who was featured too, since Wrapped's fan lists only name members who have a Wrapped of their own
+        # A fan who was featured too
         fans_own = self.general.add(2, FANS[0])
         await self.react(fans_own, *FANS[1:4])
         # Wrapped covers the posts of its year
@@ -306,7 +306,7 @@ class WrappedTests(JourneyTestCase):
         own = self.command(AUTHOR)
         await main.hof_wrapped_command.callback(own)
         self.assertFalse(own.last.ephemeral, "the card is posted for the channel")
-        # Fan lists name only members with a Wrapped of their own, so of the three fans only the one featured
+        # Every member who reacted is a fan, featured or not
         self.assertIn(messages.WRAPPED_BAR_LINE.format(bar=wrapped_card.bar(1, 1), count="1", member=f"<@{FANS[0].id}>"),
                       self.view_text(own.last.view))
 
@@ -320,7 +320,7 @@ class WrappedTests(JourneyTestCase):
         self.assertIsNotNone(server.last.embed)
         fans = json.loads(hof_wrapped_repo.get_hof_wrapped(self.connection, GUILD, AUTHOR.id,
                                                            version.WRAPPED_YEAR)["users_fans"])
-        self.assertEqual({str(FANS[0].id)}, set(fans))
+        self.assertEqual({str(fan.id) for fan in FANS[:3]}, set(fans))
 
 
 @skip_without_database

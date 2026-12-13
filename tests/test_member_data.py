@@ -123,6 +123,8 @@ class OptOutWriteGuardTests(unittest.TestCase):
         ("global_profile_repo", "set_hidden"),
         # The opt-out itself, the one record the bot keeps to honour it
         ("opt_out_repo", "set_opted_out"),
+        # Part of the member deleting their own data, the record that keeps Wrapped from building them again
+        ("hof_wrapped_repo", "remember_deletion"),
     }
 
     def test_every_write_of_a_member_id_is_reviewed(self):
@@ -292,10 +294,17 @@ class MyDataExportTests(unittest.TestCase):
     def test_includes_every_kind_of_data(self):
         export = json.loads(build_my_data_export(77, [], [{"guild_id": 1}], [{"guild_id": 1, "year": 2025}], True))
 
-        self.assertEqual({"user_id", "about", "global_profile_hidden", "not_counted", "featured_posts",
-                          "server_statistics", "wrapped"}, set(export))
+        self.assertEqual({"user_id", "about", "global_profile_hidden", "not_counted", "data_deleted_at",
+                          "featured_posts", "server_statistics", "wrapped"}, set(export))
+        self.assertIsNone(export["data_deleted_at"])
         self.assertTrue(export["global_profile_hidden"])
         self.assertIn(messages.PRIVACY_POLICY_URL, export["about"])
+
+    def test_includes_when_the_member_deleted_their_data(self):
+        deleted_at = datetime.datetime(2026, 6, 1, 12, 0)
+        export = commands.build_my_data_document(77, [], [], [], False, data_deleted_at=deleted_at)
+
+        self.assertEqual("2026-06-01T12:00:00", export["data_deleted_at"])
 
 
 class ConfirmDeleteViewTests(unittest.IsolatedAsyncioTestCase):
@@ -812,6 +821,18 @@ class MyDataPanelTests(MyDataPanelTestCase):
         # A choice is stored, so it must not say there is nothing to delete
         self.assertIn(messages.MY_DATA_NOTHING_STORED, interaction.followup.messages[0])
         self.assertNotIn(messages.MY_DATA_NOTHING_AT_ALL, interaction.followup.messages[0])
+
+    async def test_the_record_of_a_deletion_is_shown_and_can_be_downloaded_but_not_deleted(self):
+        """Deleting again would only record it again, so the Delete button stays greyed out"""
+        self.posts, self.standings = [], []
+        self.patch(hof_wrapped_repo, "deleted_since", lambda *_args: CHOSEN)
+        interaction, view = await self.open_panel()
+
+        self.assertIn(messages.MY_DATA_DELETED.format(since=CHOSEN_SHOWN, until=CHOSEN.year + 1),
+                      interaction.followup.messages[0])
+        self.assertIn(messages.MY_DATA_NOTHING_STORED, interaction.followup.messages[0])
+        self.assertFalse(view.download_button.disabled)
+        self.assertTrue(view.delete_button.disabled)
 
     async def test_without_credited_posts_there_are_no_totals_to_show_yet(self):
         """Right after a deletion the member's posts are on boards but credited to nobody."""
@@ -1540,11 +1561,17 @@ class WrappedWithoutTheAuthorTests(unittest.IsolatedAsyncioTestCase):
         member.credited_posts = list(credited_posts)
         return member
 
-    def forget(self, users, authors, current_authors=None, server_exists=True):
-        """Run Wrapped's cleanup and return what it deleted, by member and by whole server"""
+    def forget(self, users, authors, current_authors=None, server_exists=True, reactors=(), deleted_data=()):
+        """
+        Run Wrapped's cleanup and return what it deleted, by member and by whole server. Every member in users had
+        a post when Wrapped started, except the reactors
+        """
         import hof_wrapped
         deleted, guilds_deleted = [], []
         with unittest.mock.patch.object(hof_wrapped, "users", users), \
+                unittest.mock.patch.object(hof_wrapped, "authors", set(users) - set(reactors)), \
+                unittest.mock.patch.object(hof_wrapped.hof_wrapped_repo, "find_deleted_for_year",
+                                           lambda *_args: set(deleted_data)), \
                 unittest.mock.patch.object(hof_wrapped.hall_of_fame_message_repo, "find_members_for_guild",
                                            lambda *_args: authors), \
                 unittest.mock.patch.object(hof_wrapped.hall_of_fame_message_repo, "get_authors_of_messages",
@@ -1563,6 +1590,20 @@ class WrappedWithoutTheAuthorTests(unittest.IsolatedAsyncioTestCase):
     def test_a_member_who_deleted_while_rows_were_saved_is_deleted_again(self):
         """Saving takes a while, so a deletion in the middle would otherwise be undone by the rows after it."""
         deleted, _ = self.forget({77: self.wrapped_member(77), 88: self.wrapped_member(88)}, authors=[88])
+
+        self.assertEqual([(77, 200)], deleted)
+
+    def test_a_member_who_only_reacted_is_kept(self):
+        """They never had a post, so they were never an author here to stop being one"""
+        deleted, _ = self.forget({77: self.wrapped_member(77), 88: self.wrapped_member(88)}, authors=[88],
+                                 reactors=[77])
+
+        self.assertEqual([], deleted)
+
+    def test_a_member_who_only_reacted_and_deleted_while_rows_were_saved_is_deleted_again(self):
+        """Found by the record of their deletion, as they have no posts whose author could change"""
+        deleted, _ = self.forget({77: self.wrapped_member(77), 88: self.wrapped_member(88)}, authors=[88],
+                                 reactors=[77], deleted_data=[77])
 
         self.assertEqual([(77, 200)], deleted)
 
