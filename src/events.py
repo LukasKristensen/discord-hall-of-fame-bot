@@ -89,7 +89,8 @@ async def convert_whitelist_shortcodes(bot, connection, server_classes) -> int:
     """
     converted_servers = 0
     for guild in bot.guilds:
-        server_class = server_classes.get(guild.id)
+        guild_id = getattr(guild, "id", None)
+        server_class = server_classes.get(guild_id)
         if server_class is None or not server_class.whitelisted_emojis:
             continue
         try:
@@ -97,12 +98,12 @@ async def convert_whitelist_shortcodes(bot, connection, server_classes) -> int:
             converted = validation.convert_stored_shortcodes(stored, validation.guild_custom_emojis(guild))
             if converted == stored:
                 continue
-            server_config_repo.update_server_config_param(guild.id, "whitelisted_emojis", converted, connection)
+            server_config_repo.update_server_config_param(guild_id, "whitelisted_emojis", converted, connection)
             server_class.whitelisted_emojis = converted
             converted_servers += 1
         except Exception as e:
             connection.rollback()
-            await utils.logging(bot, f"Could not convert the shortcodes in a server's whitelist: {e}", guild.id)
+            await utils.logging(bot, f"Could not convert the shortcodes in a server's whitelist: {e}", guild_id)
     return converted_servers
 
 
