@@ -64,10 +64,9 @@ class KeyedSlots:
     Hands out up to a fixed number of slots per key, so work on one key can never take every slot of
     something shared.
 
-    Each reaction holds a database connection while it waits on Discord, rate limits included. A
-    server that Discord is rate-limiting could hold every connection in the pool that way, and every
-    other server's reactions were dropped waiting for one. Capping each server's share keeps a slow
-    server's backlog to itself. Like KeyedLocks, a key's semaphore is discarded once nobody holds or
+    With one key per server, a server that Discord is rate-limiting can hold at most its own share of
+    something shared, such as database connections, and the other servers keep the rest. A slow
+    server's backlog stays its own. Like KeyedLocks, a key's semaphore is discarded once nobody holds or
     waits for one of its slots.
     """
 

@@ -1,8 +1,8 @@
 """The reaction path borrows a database connection only around its statements, never across a Discord call.
 
-A reaction used to hold one connection from start to end, Discord calls included. When Discord rate-limited a
-busy server, discord.py slept out the limit with the connection held, and on 8 December 2026 one server held
-all 20 connections for about 17 minutes while every other server's reactions were dropped (#112, #115).
+While Discord rate-limits a server, discord.py sleeps out the limit inside the call. A connection held across
+that call would stay out for the whole wait, so a busy server being rate-limited could take every connection
+and leave none for the other servers.
 
 These tests run the real ``validate_message`` and the real posting code. Every Discord call the stand-ins
 below receive checks whether a connection is out at that moment, and every statement checks that one is.
@@ -470,8 +470,8 @@ class ConnectionWaitTimeoutTests(ReactionPathTestCase):
             self.addCleanup(patcher.stop)
 
     def assert_only_handled_by_handle_raw_reaction(self):
-        # This branch's handler logs it as an ordinary error. With #119's except clause it logs nothing,
-        # as the wait counts its own drops. Either way no handler below it reports or swallows it
+        # handle_raw_reaction either logs it as an ordinary error or leaves it to the wait, which counts
+        # its own drops. Either way no handler below it reports or swallows it
         self.assertTrue(all(entry.startswith("Error in on_raw_reaction_add") for entry in self.logged), self.logged)
         self.assertNotIn(log_type.CRITICAL, self.levels)
 
@@ -494,8 +494,8 @@ class ConnectionWaitTimeoutTests(ReactionPathTestCase):
 
     async def test_a_discord_timeout_while_counting_a_new_post_is_an_ordinary_posting_failure(self):
         """
-        Handled as before the borrows were split: the post is not stored yet, so it is taken down and the
-        failure logged, and nothing reaches handle_raw_reaction as a connection wait
+        Handled as a posting failure: the post is not stored yet, so it is taken down and the failure
+        logged, and nothing reaches handle_raw_reaction as a connection wait
         """
         self.ledger.discord_times_out = lambda name: name == "reaction.users" and "send" in self.ledger.discord_calls
 

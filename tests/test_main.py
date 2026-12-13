@@ -807,9 +807,9 @@ class ConnectionSlotTests(MainTestCase):
 
 class ServerReactionShareTests(MainTestCase):
     """
-    A reaction used to hold its connection while Discord rate-limited it, and one rate-limited server held
-    every connection, so every other server's reactions were dropped. A reaction now borrows a connection
-    only around its statements, and the share per server stays as a safety net.
+    Each server may have only a share of the connections in use for its reactions, so a server that
+    Discord is rate-limiting cannot leave the other servers without one. A reaction borrows a connection
+    only around its statements, and the share is a safety net on top of that.
     """
 
     SLOW_GUILD = GUILD_ID

@@ -399,8 +399,7 @@ class Harness:
         for guild_index in range(options.guilds):
             guild_id = 1000 + guild_index
             guild = FakeGuild(guild_id)
-            # The first server can be made to wait as if Discord were rate-limiting it, which is what
-            # held every connection on 8 December 2026
+            # The first server can be made to wait as if Discord were rate-limiting it
             latency = (options.slow_server_latency if guild_index == 0 and options.slow_server_latency
                        else options.discord_latency)
             source_channel = FakeChannel(2000 + guild_index, guild, latency, self.stats, options.rate_limit_wait)
@@ -687,7 +686,7 @@ def parse_args(argv=None):
     parser.add_argument("--rate-limit-wait", type=float, default=main.discord_rate_limit_wait_seconds,
                         help="the longest the bot sleeps for one Discord rate limit, matching "
                              "discord_rate_limit_wait_seconds in main.py. A round trip slower than this "
-                             "fails at once. 0 sleeps out every one, as the bot did before #113")
+                             "fails at once. 0 sleeps out every one, however long")
     parser.add_argument("--connection-timeout", type=float, default=30.0,
                         help="seconds an event waits for a free connection before giving up")
     parser.add_argument("--seed", type=int, default=1, help="seed, so a run can be repeated")

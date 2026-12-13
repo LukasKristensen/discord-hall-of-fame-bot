@@ -79,6 +79,8 @@ Run the whole suite with the `hof313` interpreter (see `dev-environment`).
 ## Before finishing
 
 - Leave everything as uncommitted edits.
+- Comments, docstrings and README text describe the command as it is, in the present tense: no dates,
+  issue numbers or "used to". The reason for the change goes in the commit message and the PR.
 - Run the `policy-check` skill and put its one-line outcome in the report. A new setting that stores or
   shows data in a new way usually means a change to `PRIVACY.md`.
 - Tell the user the command needs its global sync (happens on bot start) before the ID exists, and ask

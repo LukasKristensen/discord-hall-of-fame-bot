@@ -64,18 +64,17 @@ connection_slots = asyncio.Semaphore(database_pool_size)
 # without limit; giving up is still visible in the log, where waiting quietly would not be
 connection_wait_timeout_seconds = 30
 
-# How many of one server's reactions may be handled at once. A reaction used to keep its connection
-# while Discord made it wait out a rate limit, so a busy server being rate-limited held all of them,
-# and every other server's reactions were dropped waiting (8 December 2026, for 17 minutes). A reaction
-# now borrows a connection only for each group of statements and gives it back before calling Discord,
-# which is what keeps a slow server off the pool. This stays as a safety net: should a connection ever
-# be held across a Discord call again, one server can still take at most this many. Reactions on the
-# same message already run one at a time, so this caps a server's different messages in flight
+# How many of one server's reactions may be handled at once. A reaction borrows a connection only for
+# each group of statements and gives it back before calling Discord, so a server that Discord is
+# rate-limiting holds no connections while it waits. This cap is a safety net on top of that: should a
+# connection be held across a Discord call, one server can take at most this many, and the other
+# servers keep the rest. Reactions on the same message already run one at a time, so this caps a
+# server's different messages in flight
 reaction_connections_per_server = 4
 
-# The longest discord.py sleeps for one rate limit before giving up with discord.RateLimited. Without
-# it, it slept out every rate limit Discord asked for, up to 5 times per request, and a reaction kept its
-# connection all the while. 30 is the least discord.py allows (it raises anything lower to 30), and the
+# The longest discord.py sleeps for one rate limit before giving up with discord.RateLimited. Unset,
+# discord.py sleeps out every rate limit Discord asks for, up to 5 times per request, however long.
+# 30 is the least discord.py allows (it raises anything lower to 30), and the
 # same as connection_wait_timeout_seconds: a reaction waiting on Discord any longer than the others wait
 # for a connection is better dropped. It bounds each wait, not the request: up to 5 waits of 30 seconds
 # each can still happen. A longer global rate limit fails the request that hit it too, but requests
