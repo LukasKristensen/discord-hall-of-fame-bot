@@ -216,7 +216,7 @@ class PostHallOfFameMessageTests(PostingTestCase):
 
     async def post(self, message=None):
         await utils.post_hall_of_fame_message(
-            message or FakeSourceMessage(), self.bot, FakeConnection(), TARGET_CHANNEL_ID, 5)
+            message or FakeSourceMessage(), self.bot, utils.lend_connection(FakeConnection()), TARGET_CHANNEL_ID, 5)
 
     async def test_posts_one_components_v2_message_to_the_hall_of_fame_channel(self):
         self.patch_repo()
@@ -266,7 +266,7 @@ class PostHallOfFameMessageTests(PostingTestCase):
             checked.append(post)
             return False
 
-        self.patch(utils, "take_down_flagged_post", take_down)
+        self.patch(utils, "check_post_for_flagged_media", take_down)
         await self.post()
 
         self.assertEqual(self.target_channel.sent, checked)
@@ -408,7 +408,7 @@ class UpdateReactionCounterTests(PostingTestCase):
     async def update(self, db_message=None, corrected_reactions=20):
         await utils.update_reaction_counter(
             db_message if db_message is not None else {"hall_of_fame_message_id": HALL_OF_FAME_MESSAGE_ID},
-            self.bot, TARGET_CHANNEL_ID, 5, FakeConnection(),
+            self.bot, TARGET_CHANNEL_ID, 5, utils.lend_connection(FakeConnection()),
             FakeSourceMessage(), corrected_reactions)
 
     def edited_embed(self):
@@ -579,7 +579,7 @@ class ComponentsV2PostTests(PostingTestCase):
 
     async def update(self, counted):
         await utils.update_reaction_counter({"hall_of_fame_message_id": HALL_OF_FAME_MESSAGE_ID}, self.bot,
-                                            TARGET_CHANNEL_ID, 5, FakeConnection(), self.source, counted,
+                                            TARGET_CHANNEL_ID, 5, utils.lend_connection(FakeConnection()), self.source, counted,
                                             REACTION_CONFIG)
 
     async def test_a_reaction_that_changes_nothing_costs_no_edit(self):

@@ -62,6 +62,9 @@ class InstrumentedPool:
         self.peak_in_flight = 0
         self.exhausted = 0
         self.handed_out = 0
+        # How long each connection stayed checked out, which is what decides whether one slow server can
+        # starve the others: a connection held across a Discord call is held for the whole round trip
+        self.hold_seconds = []
 
     def getconn(self):
         if self.in_flight >= self.maxconn:
@@ -72,13 +75,15 @@ class InstrumentedPool:
         self.handed_out += 1
         return FakeConnection(self.db_latency)
 
-    def putconn(self, _connection):
+    def putconn(self, connection):
         self.in_flight -= 1
+        self.hold_seconds.append(time.perf_counter() - connection.checked_out_at)
 
 
 class FakeConnection:
     def __init__(self, latency):
         self.latency = latency
+        self.checked_out_at = time.perf_counter()
 
     def commit(self):
         # Blocking on purpose: psycopg2 is synchronous, so a commit stalls the whole event loop
@@ -208,11 +213,14 @@ class TrackedMessage:
 class FakeChannel:
     """A channel whose every call costs a Discord round trip."""
 
-    def __init__(self, channel_id, guild, latency, stats):
+    def __init__(self, channel_id, guild, latency, stats, rate_limit_wait=0.0):
         self.id = channel_id
         self.guild = guild
         self.latency = latency
         self.stats = stats
+        # The longest the bot sleeps for one rate limit (max_ratelimit_timeout). A round trip slower
+        # than that fails at once with discord.RateLimited, as discord.py does. 0 sleeps it out
+        self.rate_limit_wait = rate_limit_wait
         self.messages = {}
         self.posted = []
         self.next_id = channel_id * 1000
@@ -222,6 +230,9 @@ class FakeChannel:
 
     async def _round_trip(self):
         self.stats["discord_calls"] += 1
+        if self.rate_limit_wait and self.latency > self.rate_limit_wait:
+            self.stats["rate_limited_calls"] += 1
+            raise discord.RateLimited(self.latency)
         await asyncio.sleep(self.latency)
 
     async def fetch_message(self, message_id):
@@ -375,6 +386,7 @@ class Harness:
         self.stats = Counter()
         self.errors = Counter()
         self.latencies = []
+        self.dropped_by_server = Counter()
         self.queue_depth = defaultdict(int)
         self.peak_queue_depth = defaultdict(int)
 
@@ -387,8 +399,11 @@ class Harness:
         for guild_index in range(options.guilds):
             guild_id = 1000 + guild_index
             guild = FakeGuild(guild_id)
-            source_channel = FakeChannel(2000 + guild_index, guild, options.discord_latency, self.stats)
-            target_channel = FakeChannel(3000 + guild_index, guild, options.discord_latency, self.stats)
+            # The first server can be made to wait as if Discord were rate-limiting it
+            latency = (options.slow_server_latency if guild_index == 0 and options.slow_server_latency
+                       else options.discord_latency)
+            source_channel = FakeChannel(2000 + guild_index, guild, latency, self.stats, options.rate_limit_wait)
+            target_channel = FakeChannel(3000 + guild_index, guild, latency, self.stats, options.rate_limit_wait)
             self.channels[source_channel.id] = source_channel
             self.channels[target_channel.id] = target_channel
             self.server_classes[guild_id] = build_server(guild_id, target_channel.id, options.threshold)
@@ -396,8 +411,7 @@ class Harness:
             per_guild = max(1, options.messages // options.guilds)
             for message_index in range(per_guild):
                 message_id = guild_id * 100 + message_index
-                message = TrackedMessage(message_id, source_channel, guild, 50 + message_index,
-                                         options.discord_latency)
+                message = TrackedMessage(message_id, source_channel, guild, 50 + message_index, latency)
                 source_channel.messages[message_id] = message
                 self.messages.append(message)
 
@@ -405,13 +419,22 @@ class Harness:
 
     def install(self):
         """Point the real handler at the stand-ins, leaving its locks and pool handling intact."""
-        async def record_log(_bot, message, *_args, **_kwargs):
+        async def record_log(_bot, message, *args, **_kwargs):
             text = str(message)
+            server_id = args[0] if args else None
             self.stats["log_lines"] += 1
             if "exhausted" in text:
                 self.errors["pool exhausted"] += 1
+                self.dropped_by_server[server_id] += 1
+            elif text == events.RATE_LIMITED_REACTION_LOG:
+                self.errors["rate-limited past the wait limit"] += 1
+                self.dropped_by_server[server_id] += 1
+            elif "behind this server's other reactions" in text:
+                self.errors["waited behind its own server's share"] += 1
+                self.dropped_by_server[server_id] += 1
             elif "Error in" in text or "Database error" in text:
                 self.errors[text.split(":")[0][:60]] += 1
+                self.dropped_by_server[server_id] += 1
 
         async def build_embed(*_args, **_kwargs):
             # Embed rendering is covered by the unit suite and is pure formatting, so standing in
@@ -448,6 +471,7 @@ class Harness:
         main.server_classes = self.server_classes
         main.connection_pool = self.pool
         main.message_locks = concurrency.KeyedLocks()
+        main.server_reaction_slots = concurrency.KeyedSlots(self.options.server_share)
         # The bot waits for a free connection rather than failing, so the thing being sized here is
         # the queue in front of the pool, not just the pool
         main.connection_slots = asyncio.Semaphore(self.options.pool_size)
@@ -532,11 +556,19 @@ def report(harness):
     print(f"  wall time               {wall:.2f}s  ({options.events / wall:.0f} events/s)")
     print(f"  discord calls           {stats['discord_calls']}  "
           f"({stats['discord_calls'] / max(1, options.events):.1f} per event)")
+    if stats["rate_limited_calls"]:
+        print(f"  rate-limited, failed fast {stats['rate_limited_calls']}")
     print(f"  database reads/writes   {harness.store.reads} / {harness.store.writes}")
     print()
     print(f"  pool peak in flight     {harness.pool.peak_in_flight} of {options.pool_size}")
     print(f"  pool exhausted          {harness.pool.exhausted}")
-    print(f"  connections handed out  {harness.pool.handed_out}")
+    print(f"  connections handed out  {harness.pool.handed_out}  "
+          f"({harness.pool.handed_out / max(1, options.events):.1f} borrows per event)")
+    holds = harness.pool.hold_seconds
+    print(f"  connection held p50     {percentile(holds, 0.50) * 1000:.1f} ms")
+    print(f"  connection held p95     {percentile(holds, 0.95) * 1000:.1f} ms")
+    print(f"  connection held max     {max(holds, default=0) * 1000:.1f} ms")
+    print(f"  connection time total   {sum(holds):.2f}s  ({sum(holds) / max(1, options.events) * 1000:.1f} ms per event)")
     print()
     latencies = harness.latencies
     print(f"  latency p50             {percentile(latencies, 0.50) * 1000:.0f} ms")
@@ -553,12 +585,36 @@ def report(harness):
     if leaked:
         failures.append(f"{leaked} message locks were not released")
 
+    leaked_shares = main.server_reaction_slots.active_keys()
+    print(f"  server shares held      {leaked_shares}")
+    if leaked_shares:
+        failures.append(f"{leaked_shares} servers' connection shares were not released")
+
+    # The slow server's own reactions are expected to wait and drop, so what they leave behind is shown
+    # but only the other servers can fail the run
+    slow_server = 1000 if options.slow_server_latency else None
+    if slow_server is not None:
+        dropped_elsewhere = sum(count for server, count in harness.dropped_by_server.items()
+                                if server != slow_server)
+        print(f"  dropped, slow server    {harness.dropped_by_server[slow_server]}")
+        print(f"  dropped, other servers  {dropped_elsewhere}")
+        if dropped_elsewhere:
+            failures.append(f"{dropped_elsewhere} reactions in other servers were dropped while one "
+                            f"server was slow, so the slow server's share did not hold")
+
     if harness.pool.in_flight:
         failures.append(f"{harness.pool.in_flight} connections were never returned to the pool")
     print(f"  connections not returned {harness.pool.in_flight}")
 
     stale, missed = [], []
+    slow_stale, slow_missed = 0, 0
     for message in harness.messages:
+        if message.guild.id == slow_server:
+            row = harness.store.rows.get((message.guild.id, message.channel.id, message.id))
+            if message.live_count >= options.threshold:
+                slow_missed += row is None
+                slow_stale += row is not None and row["reaction_count"] != message.live_count
+            continue
         row = harness.store.rows.get((message.guild.id, message.channel.id, message.id))
         if message.live_count < options.threshold:
             continue
@@ -570,6 +626,8 @@ def report(harness):
             stale.append((message.id, row["reaction_count"], message.live_count))
     print(f"  stale counts on board   {len(stale)}")
     print(f"  never reached the board  {len(missed)}")
+    if slow_server is not None:
+        print(f"  slow server, stale/missed {slow_stale} / {slow_missed}  (expected, not a failure)")
     if stale:
         failures.append(f"{len(stale)} featured messages recorded a count that is not the final one "
                         f"(for example message {stale[0][0]}: stored {stale[0][1]}, actual {stale[0][2]})")
@@ -591,6 +649,8 @@ def report(harness):
         print("  FAILED")
         for failure in failures:
             print(f"    - {failure}")
+    elif slow_server is not None:
+        print("  OK - other servers lost nothing, no locks leaked, no connections lost, their counts settled")
     else:
         print("  OK - every event handled, no locks leaked, no connections lost, counts settled")
     print("=" * 72)
@@ -617,6 +677,16 @@ def parse_args(argv=None):
                         help="seconds per database call, which really blocks the event loop")
     parser.add_argument("--add-ratio", type=float, default=0.7,
                         help="share of events that add a reaction rather than remove one")
+    parser.add_argument("--slow-server-latency", type=float, default=0.0,
+                        help="seconds per Discord round trip in the first server only, as if Discord "
+                             "were rate-limiting it. 0 leaves it like the others")
+    parser.add_argument("--server-share", type=int, default=main.reaction_connections_per_server,
+                        help="reactions one server may have in flight at once, matching "
+                             "reaction_connections_per_server in main.py")
+    parser.add_argument("--rate-limit-wait", type=float, default=main.discord_rate_limit_wait_seconds,
+                        help="the longest the bot sleeps for one Discord rate limit, matching "
+                             "discord_rate_limit_wait_seconds in main.py. A round trip slower than this "
+                             "fails at once. 0 sleeps out every one, however long")
     parser.add_argument("--connection-timeout", type=float, default=30.0,
                         help="seconds an event waits for a free connection before giving up")
     parser.add_argument("--seed", type=int, default=1, help="seed, so a run can be repeated")

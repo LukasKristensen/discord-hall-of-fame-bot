@@ -336,6 +336,10 @@ DELETE_MY_DATA_EXPIRED = "This confirmation expired and nothing was deleted. Run
 # command was changing a setting
 COMMAND_FAILED = ("Something went wrong while running this command. Please try again in a moment. If it keeps "
                   f"happening, let us know in the support server: <{SUPPORT_SERVER_URL}>")
+# Sent when Discord asked the bot to wait longer than it will before a request it needed. Nothing is
+# wrong with the command or the server, so it says to try again rather than to report it
+COMMAND_RATE_LIMITED = ("Discord is limiting how fast Hall of Fame can act right now, so this could not finish. "
+                        "Please try again in a minute or two.")
 GUILD_ONLY = "This command only works inside a server."
 LEADERBOARD_NO_DATA = "The leaderboard is currently empty. Data updates every 24 hours, so please check back later."
 PROFILE_NO_DATA = "No profile data is available for this user yet. Data is refreshed every 24 hours."

@@ -114,7 +114,7 @@ class CreateEmbedTests(EmbedTestCase):
 
     async def test_builds_an_embed_for_a_plain_message(self):
         message = FakeEmbedMessage(content="a legendary moment")
-        embed = await utils.create_embed(message, 5, None, REACTION_CONFIG)
+        embed = await utils.create_embed(message, 5, utils.lend_connection(None), REACTION_CONFIG)
 
         self.assertEqual("a legendary moment", embed.description)
         self.assertIn("Reactions", self.field_names(embed))
@@ -122,7 +122,7 @@ class CreateEmbedTests(EmbedTestCase):
 
     async def test_falls_back_when_the_message_that_was_replied_to_is_deleted(self):
         message = FakeEmbedMessage(content="a reply", reference_message_id=42, channel=FakeChannel(None))
-        embed = await utils.create_embed(message, 5, None, REACTION_CONFIG)
+        embed = await utils.create_embed(message, 5, utils.lend_connection(None), REACTION_CONFIG)
 
         self.assertEqual("a reply", embed.description)
         self.assertIn("Reactions", self.field_names(embed))
@@ -131,7 +131,7 @@ class CreateEmbedTests(EmbedTestCase):
         referenced_message = FakeEmbedMessage(content="", author_name="referenced")
         message = FakeEmbedMessage(content="", reference_message_id=42,
                                    channel=FakeChannel(referenced_message))
-        embed = await utils.create_embed(message, 5, None, REACTION_CONFIG)
+        embed = await utils.create_embed(message, 5, utils.lend_connection(None), REACTION_CONFIG)
 
         for field in embed.fields:
             self.assertTrue(field.value, f"Field {field.name} has an empty value")
@@ -156,20 +156,20 @@ class PostFooterTests(EmbedTestCase):
         }
         for layout, message in layouts.items():
             with self.subTest(layout=layout):
-                embed = await utils.create_embed(message, 5, None, REACTION_CONFIG)
+                embed = await utils.create_embed(message, 5, utils.lend_connection(None), REACTION_CONFIG)
                 self.assertEqual(messages.POST_FOOTER, embed.footer.text)
 
     async def test_uses_the_bots_global_avatar_as_the_icon(self):
         message = FakeEmbedMessage(content="a legendary moment")
         message.guild.me = types.SimpleNamespace(avatar=types.SimpleNamespace(url="https://cdn/bot.png"))
-        embed = await utils.create_embed(message, 5, None, REACTION_CONFIG)
+        embed = await utils.create_embed(message, 5, utils.lend_connection(None), REACTION_CONFIG)
 
         self.assertEqual("https://cdn/bot.png", embed.footer.icon_url)
 
     async def test_leaves_out_the_icon_when_the_bot_has_no_avatar(self):
         message = FakeEmbedMessage(content="a legendary moment")
         message.guild.me = types.SimpleNamespace(avatar=None)
-        embed = await utils.create_embed(message, 5, None, REACTION_CONFIG)
+        embed = await utils.create_embed(message, 5, utils.lend_connection(None), REACTION_CONFIG)
 
         self.assertEqual(messages.POST_FOOTER, embed.footer.text)
         self.assertIsNone(embed.footer.icon_url)
@@ -208,46 +208,46 @@ class CreateEmbedContentTests(EmbedTestCase):
     async def test_does_not_change_the_message_it_was_given(self):
         # The message comes from the discord.py cache, so truncating it in place corrupts the cache
         message = FakeEmbedMessage(content="a" * 2000)
-        await utils.create_embed(message, 5, None, REACTION_CONFIG)
+        await utils.create_embed(message, 5, utils.lend_connection(None), REACTION_CONFIG)
 
         self.assertEqual(2000, len(message.content))
 
     async def test_truncates_long_content_in_the_embed(self):
-        embed = await utils.create_embed(FakeEmbedMessage(content="a" * 2000), 5, None, REACTION_CONFIG)
+        embed = await utils.create_embed(FakeEmbedMessage(content="a" * 2000), 5, utils.lend_connection(None), REACTION_CONFIG)
 
         self.assertEqual(1024, len(embed.description))
         self.assertTrue(embed.description.endswith("..."))
 
     async def test_shows_the_reaction_count_and_the_top_emoji(self):
         message = FakeEmbedMessage(reactions=[FakeReaction("😂", [1, 2, 3]), FakeReaction("👍", [4])])
-        embed = await utils.create_embed(message, 5, None, REACTION_CONFIG)
+        embed = await utils.create_embed(message, 5, utils.lend_connection(None), REACTION_CONFIG)
 
         self.assertEqual("3 😂", self.field_named(embed, "Reactions").value)
 
     async def test_uses_the_attachment_as_the_image(self):
         message = FakeEmbedMessage(content="look", attachments=[FakeAttachment("https://cdn/x.png", "image/png")])
-        embed = await utils.create_embed(message, 5, None, REACTION_CONFIG)
+        embed = await utils.create_embed(message, 5, utils.lend_connection(None), REACTION_CONFIG)
 
         self.assertEqual("https://cdn/x.png", embed.image.url)
 
     async def test_falls_back_to_an_embedded_image_from_a_link(self):
         message = FakeEmbedMessage(content="https://example.com/x")
         message.embeds = [embed_with(type_name="image", url="https://example.com/x.png")]
-        embed = await utils.create_embed(message, 5, None, REACTION_CONFIG)
+        embed = await utils.create_embed(message, 5, utils.lend_connection(None), REACTION_CONFIG)
 
         self.assertEqual("https://example.com/x.png", embed.image.url)
 
     async def test_falls_back_to_an_embedded_thumbnail(self):
         message = FakeEmbedMessage(content="https://example.com/x")
         message.embeds = [embed_with(type_name="link", thumbnail_url="https://example.com/thumb.png")]
-        embed = await utils.create_embed(message, 5, None, REACTION_CONFIG)
+        embed = await utils.create_embed(message, 5, utils.lend_connection(None), REACTION_CONFIG)
 
         self.assertEqual("https://example.com/thumb.png", embed.image.url)
 
     async def test_shows_a_sticker_as_the_image(self):
         message = FakeEmbedMessage(content="nice")
         message.stickers = [FakeSticker("https://cdn/sticker.png")]
-        embed = await utils.create_embed(message, 5, None, REACTION_CONFIG)
+        embed = await utils.create_embed(message, 5, utils.lend_connection(None), REACTION_CONFIG)
 
         self.assertEqual("https://cdn/sticker.png", embed.image.url)
         self.assertEqual("nice", embed.description)
@@ -256,7 +256,7 @@ class CreateEmbedContentTests(EmbedTestCase):
         referenced_message = FakeEmbedMessage(content="what do you think", author_name="original")
         message = FakeEmbedMessage(content="", reference_message_id=42, channel=FakeChannel(referenced_message))
         message.stickers = [FakeSticker("https://cdn/sticker.png")]
-        embed = await utils.create_embed(message, 5, None, REACTION_CONFIG)
+        embed = await utils.create_embed(message, 5, utils.lend_connection(None), REACTION_CONFIG)
 
         self.assertEqual("https://cdn/sticker.png", embed.image.url)
         self.assertEqual("what do you think", self.field_named(embed, "original's message:").value)
@@ -266,7 +266,7 @@ class CreateEmbedContentTests(EmbedTestCase):
         message = FakeEmbedMessage(content="my reply", reference_message_id=42,
                                    channel=FakeChannel(referenced_message),
                                    attachments=[FakeAttachment("https://cdn/reply.png", "image/png")])
-        embed = await utils.create_embed(message, 5, None, REACTION_CONFIG)
+        embed = await utils.create_embed(message, 5, utils.lend_connection(None), REACTION_CONFIG)
 
         self.assertEqual("https://cdn/reply.png", embed.image.url)
         self.assertEqual("original text", self.field_named(embed, "original's message:").value)
@@ -277,7 +277,7 @@ class CreateEmbedContentTests(EmbedTestCase):
         message = FakeEmbedMessage(content="my reply", reference_message_id=42,
                                    channel=FakeChannel(referenced_message),
                                    attachments=[FakeAttachment("https://cdn/clip.mp4", "video/mp4")])
-        embed = await utils.create_embed(message, 5, None, REACTION_CONFIG)
+        embed = await utils.create_embed(message, 5, utils.lend_connection(None), REACTION_CONFIG)
 
         self.assertEqual("https://cdn/clip.mp4", self.field_named(embed, "Attachment").value)
 
@@ -286,7 +286,7 @@ class CreateEmbedContentTests(EmbedTestCase):
                                               attachments=[FakeAttachment("https://cdn/original.png", "image/png")])
         message = FakeEmbedMessage(content="my reply", reference_message_id=42,
                                    channel=FakeChannel(referenced_message))
-        embed = await utils.create_embed(message, 5, None, REACTION_CONFIG)
+        embed = await utils.create_embed(message, 5, utils.lend_connection(None), REACTION_CONFIG)
 
         self.assertEqual("https://cdn/original.png", embed.image.url)
 
@@ -298,7 +298,7 @@ class CreateEmbedContentTests(EmbedTestCase):
         self.opted_out.add(55)
         message = FakeEmbedMessage(content="my reply", reference_message_id=42,
                                    channel=FakeChannel(referenced_message))
-        embed = await utils.create_embed(message, 5, None, REACTION_CONFIG)
+        embed = await utils.create_embed(message, 5, utils.lend_connection(None), REACTION_CONFIG)
 
         shown = " ".join([embed.description or ""] + [f"{field.name} {field.value}" for field in embed.fields])
         self.assertIn("my reply", shown)
@@ -316,7 +316,7 @@ class PostViewTests(EmbedTestCase):
     """The Components V2 post, read from the payload Discord would receive."""
 
     async def payload(self, message, counted=2):
-        view = await board_post.create_post_view(message, None, REACTION_CONFIG, counted)
+        view = await board_post.create_post_view(message, utils.lend_connection(None), REACTION_CONFIG, counted)
         [container] = view.to_components()
         return container
 

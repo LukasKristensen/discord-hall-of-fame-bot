@@ -73,11 +73,34 @@ def truncate_content(content: str, limit: int = 1024) -> str:
     return content[:limit - 3] + "..." if len(content) > limit else content
 
 
-async def reply_context(message: discord.Message, connection):
+async def reaction_config_or_stored(config: dict, guild_id, borrow_connection) -> dict:
+    """
+    The reaction related server configuration: the one supplied, or the stored one when none was
+    :param config: The configuration the caller already has, or None
+    :param guild_id: The server whose stored configuration is read when none was supplied
+    :param borrow_connection: Lends a database connection for the read, given back right after
+    """
+    if config is not None:
+        return config
+    async with borrow_connection() as connection:
+        return server_config_repo.get_reaction_config(connection, guild_id)
+
+
+async def is_opted_out(member_id, borrow_connection) -> bool:
+    """
+    Whether a member asked not to be featured, on a connection borrowed for that one lookup, so none is
+    held while Discord is called before or after it
+    """
+    async with borrow_connection() as connection:
+        return opt_out_repo.is_opted_out(connection, member_id)
+
+
+async def reply_context(message: discord.Message, borrow_connection):
     """
     The message a featured message replies to, shown with it so the moment still makes sense later
     :param message: The featured message
-    :param connection: The database connection
+    :param borrow_connection: Lends a database connection for the opt-out lookup, given back before Discord
+        is called again
     :return: The replied-to message, or None when there is none, it is gone, or its author asked not to be
         featured, and whether it was deleted
     """
@@ -90,24 +113,24 @@ async def reply_context(message: discord.Message, connection):
         reference_message = await message.channel.fetch_message(message.reference.message_id)
     except discord.NotFound:
         return None, True
-    except discord.HTTPException:
+    except (discord.HTTPException, discord.RateLimited):
         # The message that was replied to cannot be read, so the reply is posted on its own
         return None, False
     # A member who asked not to be featured is left off the board in replies too: their name, words and
     # image would otherwise go up with the reply. The reply is posted on its own, with no sign of them
-    if opt_out_repo.is_opted_out(connection, reference_message.author.id):
+    if await is_opted_out(reference_message.author.id, borrow_connection):
         return None, False
     return reference_message, False
 
 
-async def forward_may_show(message: discord.Message, connection) -> bool:
+async def forward_may_show(message: discord.Message, borrow_connection) -> bool:
     """
     Whether a forward may show the message it forwards. Discord's snapshot of it carries no author, so the
     original is fetched to keep a member who asked not to be featured off the board, as replies do. When it
     cannot be fetched, such as from another server or a channel the bot cannot read, it is not shown either,
     since nobody can tell whose it is
     :param message: A message that forwards another
-    :param connection: The database connection
+    :param borrow_connection: Lends a database connection for the opt-out lookup
     :return: True when the original was found and its author has not opted out
     """
     reference = getattr(message, "reference", None)
@@ -127,16 +150,16 @@ async def forward_may_show(message: discord.Message, connection) -> bool:
         return False
     try:
         original = await channel.fetch_message(reference.message_id)
-    except discord.HTTPException:
+    except (discord.HTTPException, discord.RateLimited):
         return False
     if getattr(original, "message_snapshots", None):
         # A forward of a forward: its author forwarded the words but did not write them, and who did is one
         # more step back, so it is left out like one that cannot be read
         return False
-    return not opt_out_repo.is_opted_out(connection, original.author.id)
+    return not await is_opted_out(original.author.id, borrow_connection)
 
 
-async def shown_body(message: discord.Message, connection):
+async def shown_body(message: discord.Message, borrow_connection):
     """
     What a post shows of a message: featured_body, except that a forward whose original may not be shown
     shows the forwarding message itself, which carries no words or media of its own
@@ -145,7 +168,7 @@ async def shown_body(message: discord.Message, connection):
     body, forwarded = featured_body(message)
     # A snapshot with nothing in it, as a forward of a forward has, would leave an empty post, so it is left
     # out with the note that says so
-    if forwarded and (not snapshot_shows_anything(body) or not await forward_may_show(message, connection)):
+    if forwarded and (not snapshot_shows_anything(body) or not await forward_may_show(message, borrow_connection)):
         return message, True, True
     return body, forwarded, False
 
@@ -155,9 +178,9 @@ def snapshot_shows_anything(snapshot) -> bool:
     return any(getattr(snapshot, name, None) for name in ("content", "attachments", "embeds", "stickers"))
 
 
-async def fetch_reply_context(message: discord.Message, connection):
+async def fetch_reply_context(message: discord.Message, borrow_connection):
     """The message a featured message replies to, as reply_context finds it, without whether it was deleted"""
-    reference_message, _deleted = await reply_context(message, connection)
+    reference_message, _deleted = await reply_context(message, borrow_connection)
     return reference_message
 
 
@@ -422,22 +445,24 @@ def reactions_line(message: discord.Message, config: dict, counted: int) -> str:
     return f"{listed}\n{footer}" if listed else footer
 
 
-async def create_post_view(message: discord.Message, connection, config: dict = None,
+async def create_post_view(message: discord.Message, borrow_connection, config: dict = None,
                            corrected_reactions: int = None) -> discord.ui.LayoutView:
     """
     A Hall of Fame post as a Components V2 message: the author with the reply they answered, the text, every
     image and video, the counted emojis and a button back to the message
     :param message: The featured message
-    :param connection: The database connection
+    :param borrow_connection: Lends a database connection for each lookup, given back before Discord is
+        called again. Only needed for a message that replies to or forwards another, or without a config
     :param config: The reaction related server configuration, fetched when not supplied
     :param corrected_reactions: The already calculated reaction count, recalculated when not supplied
     :return: The view to send or edit the post with
     """
-    config = config if config is not None else server_config_repo.get_reaction_config(connection, message.guild.id)
-    reference_message, reply_deleted = await reply_context(message, connection)
+    config = await reaction_config_or_stored(config, message.guild.id, borrow_connection)
+    reference_message, reply_deleted = await reply_context(message, borrow_connection)
     if corrected_reactions is None:
-        corrected_reactions = await reaction_count(message, connection, config)
-    body, forwarded, forward_left_out = await shown_body(message, connection)
+        # With the config at hand, counting reads nothing from the database
+        corrected_reactions = await reaction_count(message, None, config)
+    body, forwarded, forward_left_out = await shown_body(message, borrow_connection)
     media, unshown_stickers, link_replaces_text = message_media(body)
     sticker_note = "-# " + messages.POST_STICKER.format(name=", ".join(unshown_stickers)) if unshown_stickers else None
 
@@ -446,10 +471,10 @@ async def create_post_view(message: discord.Message, connection, config: dict = 
     # view, or they would look like the reply's
     reference_media, quote = [], ""
     if reference_message is not None:
-        reference_body, _, _ = await shown_body(reference_message, connection)
+        reference_body, _, _ = await shown_body(reference_message, borrow_connection)
         # Asked again after the awaits above, which leave time for the member to opt out. Nothing below waits,
         # so what is checked here is what the post shows
-        if opt_out_repo.is_opted_out(connection, reference_message.author.id):
+        if await is_opted_out(reference_message.author.id, borrow_connection):
             reference_message = None
     if reference_message is not None:
         answered_media, _, link_replaces_quote = message_media(reference_body)

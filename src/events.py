@@ -43,6 +43,8 @@ permission_warning_limit = 3
 setup_failure_notice_seconds = 3600
 recent_setup_failure_notices = ExpiringSet(ttl_seconds=setup_failure_notice_seconds)
 
+RATE_LIMITED_REACTION_LOG = "Discord rate-limited this server past the bot's wait limit, so a reaction was dropped"
+
 
 async def post_wrapped():
     """
@@ -109,24 +111,37 @@ async def bot_login(bot: discord.Client, tree):
     try:
         await tree.sync()
         await utils.logging(bot, f"Logged in as {bot.user}")
-    except discord.HTTPException as e:
+    except (discord.HTTPException, discord.RateLimited) as e:
         await utils.logging(bot, f"Failed to sync commands: {e}")
     await bot.change_presence(activity=discord.CustomActivity(name="🔥 Sweeping for legendary moments!", type=5))
     await utils.logging(bot, f"Total servers: {len(bot.guilds)}")
 
 
-async def on_raw_reaction(message: discord.RawReactionActionEvent, bot: discord.Client, connection, server_config):
+async def on_raw_reaction(message: discord.RawReactionActionEvent, bot: discord.Client, borrow_connection,
+                          server_config):
     """
     Event handler for when a reaction is added to a message
     :param message: The message that the reaction was removed from
     :param bot: The bot client
-    :param connection:
+    :param borrow_connection: Returns an async context manager lending a database connection. The reaction
+        borrows one for each group of statements and gives it back before calling Discord, so none is held
+        while Discord makes the bot wait
     :param server_config: The in memory configuration of the server the reaction happened in
     :return: None
     """
 
     try:
-        await utils.validate_message(message, bot, connection, server_config)
+        await utils.validate_message(message, bot, borrow_connection, server_config)
+    except concurrency.ConnectionWaitTimeout:
+        # A connection borrowed partway through the reaction did not come free in time. handle_raw_reaction
+        # handles that for every reaction alike, so it is not reported here as an error in the reaction.
+        # A Discord timeout is an error in the reaction like any other, reported below
+        raise
+    except discord.RateLimited:
+        # Discord asked for a longer wait than the bot sleeps for one rate limit, so the reaction is
+        # dropped, and the next one on the message catches up. Logged without the wait, which differs
+        # every time, so a server being rate-limited is one line rather than one a reaction
+        await utils.logging(bot, RATE_LIMITED_REACTION_LOG, message.guild_id, validate_for_duplicates=True)
     except Exception as e:
         # A message that has been deleted since it was reacted to is ordinary, and reporting it
         # would bury everything else
@@ -200,18 +215,24 @@ async def on_message(message: discord.Message, bot: discord.Client, server_confi
         pass
 
 
-async def guild_join(server, connection, bot, custom_channel: discord.TextChannel = None):
+async def guild_join(server, connection, bot, custom_channel: discord.TextChannel = None,
+                     raise_rate_limited: bool = False):
     """
     Event handler for when the bot is added to a server
     :param server:
     :param connection:
     :param bot:
     :param custom_channel: Optional custom channel ID for the Hall of Fame channel
+    :param raise_rate_limited: Let discord.RateLimited through, posting nothing, for a member setting the board
+        up with a command, who is then told to try again in a minute rather than that setup failed. The join
+        event leaves it off, as raising there would also roll back recording the join
     :return:
     """
     try:
         return await utils.create_database_context(bot, server, connection, custom_channel)
     except Exception as e:
+        if raise_rate_limited and isinstance(e, discord.RateLimited):
+            raise
         await utils.logging(bot, f"Failed to create the database context for a server: {e}", server.id)
         if recent_setup_failure_notices.add_if_absent(server.id):
             await utils.send_message_to_highest_prio_channel(bot, server,
@@ -261,6 +282,10 @@ async def daily_task(bot, connection, server_classes, dev_testing, borrow_connec
         if isinstance(error, asyncio.TimeoutError):
             await utils.logging(bot, f"Timed out updating leaderboard for server {server_class.guild_id} "
                                      f"after {daily_task_guild_timeout_seconds} seconds", server_class.guild_id)
+            return
+        if isinstance(error, discord.RateLimited):
+            await utils.logging(bot, f"Discord rate-limited the leaderboard update for server "
+                                     f"{server_class.guild_id}, so it is tried again tomorrow", server_class.guild_id)
             return
         await utils.logging(bot, f"Error updating leaderboard for server {server_class.guild_id}: {error}")
 
@@ -438,7 +463,7 @@ async def check_write_permissions_to_hall_of_fame_channel(bot: discord.Client, s
         permissions = channel.permissions_for(guild.me)
         try:
             await utils.refresh_board_topic(channel, permissions)
-        except discord.HTTPException:
+        except (discord.HTTPException, discord.RateLimited):
             # Tried again tomorrow, and must not cost the server its permission check today
             pass
         # The same list /troubleshoot reports, so the two never disagree about a board

@@ -44,6 +44,75 @@ class KeyedLocks:
                 del self._locks[key]
 
 
+class ConnectionWaitTimeout(asyncio.TimeoutError):
+    """
+    Raised when a caller waited too long for a database connection. Its own type, so a handler can
+    tell it apart from a timeout inside its own work, and skip logging what the wait has already
+    reported. Still an asyncio.TimeoutError, so callers that catch one keep working
+    """
+
+
+class SlotWaitTimeout(Exception):
+    """
+    Raised when a caller waited too long for one of its key's slots. Not an asyncio.TimeoutError, so a
+    handler can tell its own key's backlog apart from the database pool running out
+    """
+
+
+class KeyedSlots:
+    """
+    Hands out up to a fixed number of slots per key, so work on one key can never take every slot of
+    something shared.
+
+    With one key per server, a server that Discord is rate-limiting can hold at most its own share of
+    something shared, such as database connections, and the other servers keep the rest. A slow
+    server's backlog stays its own. Like KeyedLocks, a key's semaphore is discarded once nobody holds or
+    waits for one of its slots.
+    """
+
+    def __init__(self, limit: int):
+        self.limit = max(1, limit)
+        self._semaphores = {}
+        self._waiters = {}
+
+    def active_keys(self) -> int:
+        """
+        :return: The number of keys with a slot held or waited for, used to assert nothing leaks
+        """
+        return len(self._semaphores)
+
+    @asynccontextmanager
+    async def acquire(self, key, timeout: float = None):
+        """
+        Hold one of the key's slots for the duration of the block
+        :param key: The key whose slots are shared, for example a server id
+        :param timeout: How many seconds to wait for a slot before raising SlotWaitTimeout, or None to wait
+        """
+        semaphore = self._semaphores.get(key)
+        if semaphore is None:
+            semaphore = asyncio.Semaphore(self.limit)
+            self._semaphores[key] = semaphore
+        self._waiters[key] = self._waiters.get(key, 0) + 1
+
+        try:
+            try:
+                if timeout is None:
+                    await semaphore.acquire()
+                else:
+                    await asyncio.wait_for(semaphore.acquire(), timeout)
+            except asyncio.TimeoutError:
+                raise SlotWaitTimeout(f"waited {timeout} seconds for a slot") from None
+            try:
+                yield
+            finally:
+                semaphore.release()
+        finally:
+            self._waiters[key] -= 1
+            if self._waiters[key] == 0:
+                del self._waiters[key]
+                del self._semaphores[key]
+
+
 class BatchOutcome:
     """
     What a batched run managed to do, so the caller can report it without counting for itself.

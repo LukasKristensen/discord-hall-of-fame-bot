@@ -188,7 +188,7 @@ class PostingTests(PostsTestCase):
         with mock.patch.object(utils, "create_embed", no_embed), \
                 mock.patch.object(utils, "reaction_count", seven), \
                 mock.patch.object(utils, "create_post_view", no_embed):
-            await utils.post_hall_of_fame_message(message, bot, self.connection, 600, 5)
+            await utils.post_hall_of_fame_message(message, bot, utils.lend_connection(self.connection), 600, 5)
         return sent
 
     async def test_stores_the_post_with_its_author_and_count(self):

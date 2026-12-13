@@ -467,7 +467,7 @@ async def fetch_post(guild, channel_id: int | None, message_id: int | None):
         return None
     try:
         return await channel.fetch_message(message_id)
-    except discord.HTTPException:
+    except (discord.HTTPException, discord.RateLimited):
         return None
 
 
