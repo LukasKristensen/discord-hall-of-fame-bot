@@ -5,17 +5,22 @@ is pinged, and that the cards it opens stay true to the stored data: a member wh
 since is not shown, and nothing is fetched or read for them.
 """
 
+import contextlib
 import datetime
 import json
+import threading
 import types
 import unittest
 from unittest import mock
 
 import discord
+import psycopg2.extensions
 
 import hof_wrapped
 import wrapped_card
 from translations import messages
+
+from tests.fakes import FakeConnection
 
 GUILD_ID = 200
 USER_ID = 77
@@ -752,6 +757,23 @@ class GlobalPlacesTests(unittest.TestCase):
         self.places(own, now=100.0 + wrapped_card.GLOBAL_TOTALS_SECONDS)
         self.assertEqual(2, self.reads)
 
+    def test_forgetting_the_totals_reads_them_again(self):
+        own = (5, 1, 1, 1, 1, 5, 50)
+        self.places(own)
+        wrapped_card.forget_global_totals()
+        self.places(own)
+
+        self.assertEqual(2, self.reads)
+
+    def test_totals_read_while_they_were_forgotten_are_not_kept(self):
+        """A member opted out while everyone's totals were being read, so what was read may still count them"""
+        own = (5, 1, 1, 1, 1, 5, 50)
+        rows = ForgetWhileReading(GLOBAL_ROWS)
+        self.places(own, rows=rows)
+        self.places(own, rows=rows)
+
+        self.assertEqual(2, self.reads)
+
     def test_each_year_has_its_own_totals(self):
         own = (5, 1, 1, 1, 1, 5, 50)
         self.places(own)
@@ -772,6 +794,69 @@ class GlobalPlacesTests(unittest.TestCase):
 
         self.assertEqual((1, 1), places["hallOfFameMessagePosts"])
         self.assertIsNone(wrapped_card.top_percent(*places["hallOfFameMessagePosts"]))
+
+
+class ForgetWhileReading(list):
+    """Everyone's rows, with who is counted changing while they are read"""
+
+    def __iter__(self):
+        wrapped_card.forget_global_totals()
+        return super().__iter__()
+
+
+class LoadWalkInTimeTests(unittest.TestCase):
+    """The card's reads, cancelled by the database when one runs too long rather than holding up the card"""
+
+    def load(self, outcome):
+        limits = []
+
+        @contextlib.contextmanager
+        def statement_timeout(_connection, milliseconds):
+            limits.append(milliseconds)
+            yield
+
+        def load_walk(_connection, _row):
+            if isinstance(outcome, BaseException):
+                raise outcome
+            return outcome
+
+        with mock.patch.object(wrapped_card.utils, "statement_timeout", statement_timeout), \
+                mock.patch.object(wrapped_card, "load_walk", load_walk):
+            walk_value = wrapped_card.load_walk_in_time(object(), wrapped_row())
+        self.assertEqual([wrapped_card.WALK_STATEMENT_TIMEOUT_MS], limits)
+        return walk_value
+
+    def test_reads_under_the_databases_time_limit(self):
+        read = walk()
+        self.assertIs(read, self.load(read))
+
+    def test_a_cancelled_read_leaves_the_card_without_comparisons(self):
+        self.assertEqual(wrapped_card.Walk(), self.load(psycopg2.extensions.QueryCanceledError()))
+
+    def test_any_other_failure_is_not_hidden(self):
+        with self.assertRaises(psycopg2.OperationalError):
+            self.load(psycopg2.OperationalError())
+
+
+class ReadWalkTests(unittest.IsolatedAsyncioTestCase):
+    async def test_reads_off_the_event_loop(self):
+        """psycopg2 holds the thread while a query runs, so the bot answers everyone else meanwhile"""
+        threads = []
+
+        @contextlib.asynccontextmanager
+        async def connect():
+            yield object()
+
+        def load(_connection, _row):
+            threads.append(threading.current_thread())
+            return wrapped_card.Walk()
+
+        with mock.patch.object(wrapped_card, "connect", connect), \
+                mock.patch.object(wrapped_card, "load_walk_in_time", load):
+            await wrapped_card.read_walk(wrapped_row())
+
+        self.assertEqual(1, len(threads))
+        self.assertIsNot(threading.main_thread(), threads[0])
 
 
 class GlobalTotalsLoadTests(unittest.TestCase):
@@ -833,7 +918,7 @@ class SendWrappedTests(unittest.IsolatedAsyncioTestCase):
     async def test_reads_the_walk_when_it_can(self):
         class Lend:
             async def __aenter__(self):
-                return object()
+                return FakeConnection()
 
             async def __aexit__(self, *_args):
                 return False

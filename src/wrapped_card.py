@@ -16,20 +16,24 @@ comes from its message ID, so no message is fetched for the cards either. What t
 year's Wrapped, the server's board and the members just ahead and behind, is read from stored Wrapped rows when it is posted,
 so nothing new is stored for it.
 """
+import asyncio
 import bisect
 import calendar
 import datetime
 import json
 import math
 import statistics
+import threading
 import time
 from collections import Counter
 from dataclasses import dataclass, field
 
 import discord
+import psycopg2.extensions
 
 import board_post
 import setup_check
+import utils
 from repositories import global_profile_repo, hall_of_fame_message_repo, hof_wrapped_repo, opt_out_repo
 from translations import messages
 
@@ -67,12 +71,18 @@ FAME_TIMES_FROM = 2
 # A member is told their top percentage only up to this, since being in the bottom half is nothing to share
 TOP_PERCENT_UP_TO = 50
 # Everyone's totals across servers change only when Wrapped is made, so they are read once in this many seconds
-# rather than for every card
+# rather than for every card. A change of who is counted forgets them sooner: see forget_global_totals
 GLOBAL_TOTALS_SECONDS = 3600
 # The key the fame rate is ranked under, next to the keys of user_ranks
 FAME_RATE = "fameRate"
 # The year, when the totals were read on the monotonic clock, and each number's totals, smallest first
 _global_totals: dict[int, tuple[float, dict[str, list]]] = {}
+# Counts every time the kept totals were forgotten, so totals read across a change of who is counted are not kept
+_global_totals_generation = 0
+# One card reads everyone's totals at a time; the others wait for them rather than each reading them too
+_global_totals_lock = threading.Lock()
+# The longest any one read for the card may run before the database cancels it, everyone's totals included
+WALK_STATEMENT_TIMEOUT_MS = 20_000
 
 
 @dataclass
@@ -231,17 +241,37 @@ def global_totals(connection, year: int) -> dict[str, list]:
     Everyone's numbers in the year across servers, each sorted smallest first and leaving out members with none
     of it, read at most once in GLOBAL_TOTALS_SECONDS
     """
-    now = time.monotonic()
-    cached = _global_totals.get(year)
-    if cached is not None and now - cached[0] < GLOBAL_TOTALS_SECONDS:
-        return cached[1]
+    with _global_totals_lock:
+        now = time.monotonic()
+        cached = _global_totals.get(year)
+        if cached is not None and now - cached[0] < GLOBAL_TOTALS_SECONDS:
+            return cached[1]
+        generation = _global_totals_generation
+        totals = read_global_totals(connection, year)
+        if generation == _global_totals_generation:
+            _global_totals[year] = (now, totals)
+        return totals
+
+
+def forget_global_totals():
+    """
+    Read everyone's totals again for the next card, once a member opted out, hid their totals or deleted their
+    data, or a server stopped or started counting in totals across servers, so nobody is counted for the rest of
+    the hour who should not be
+    """
+    global _global_totals_generation
+    _global_totals_generation += 1
+    _global_totals.clear()
+
+
+def read_global_totals(connection, year: int) -> dict[str, list]:
+    """Everyone's numbers in the year across servers, each sorted smallest first, without members with none"""
     fields = list(hof_wrapped_repo.GLOBAL_FIELDS)
     rows = hof_wrapped_repo.get_global_wrapped_totals(connection, year)
     totals = {key: sorted(row[index] for row in rows if row[index] > 0)
               for index, key in enumerate(fields) if key in messages.WRAPPED_RANK_LABELS}
     posts, sent = fields.index("famePosts"), fields.index("messagesSent")
     totals[FAME_RATE] = sorted(value for value in (rate(row[posts], row[sent]) for row in rows) if value is not None)
-    _global_totals[year] = (now, totals)
     return totals
 
 
@@ -790,7 +820,21 @@ async def read_walk(row: dict) -> Walk:
     if connect is None:
         return Walk()
     async with connect() as connection:
-        return load_walk(connection, row)
+        # Off the event loop, as psycopg2 holds it while a query runs, and reading everyone's totals when they are
+        # not kept reads every Wrapped of the year
+        return await asyncio.to_thread(load_walk_in_time, connection, row)
+
+
+def load_walk_in_time(connection, row: dict) -> Walk:
+    """
+    What the card compares against, with the database cancelling any read that runs too long. A card whose reads
+    were cancelled is posted without the comparisons rather than not at all
+    """
+    try:
+        with utils.statement_timeout(connection, WALK_STATEMENT_TIMEOUT_MS):
+            return load_walk(connection, row)
+    except psycopg2.extensions.QueryCanceledError:
+        return Walk()
 
 
 async def send_wrapped(interaction: discord.Interaction, row: dict, totals: dict):
