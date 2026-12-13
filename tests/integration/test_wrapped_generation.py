@@ -10,6 +10,7 @@ They need HOF_TEST_DATABASE_URL, see tests/integration/database.py, and are skip
 import datetime
 import json
 import threading
+import time
 import types
 import unittest
 from unittest import mock
@@ -678,6 +679,43 @@ class GlobalWrappedTotalsTests(DatabaseTestCase):
     def test_reads_a_servers_fame_rates(self):
         self.assertEqual([(3, 30), (4, 8)], sorted(hof_wrapped_repo.get_guild_fame_rates(
             self.connection, FIRST, version.WRAPPED_YEAR)))
+
+
+
+@skip_without_database
+class GlobalWrappedTotalsLoadTests(DatabaseTestCase):
+    """
+    Everyone's totals read from a year of Wrapped at the scale of Hall of Fame's servers: 600 servers of 40
+    members each, every one with fans, emojis and channels stored as JSON. Read once an hour, so the first card in
+    each hour waits for it. The bound is loose, to catch a query that grows faster than the rows, not to time the Pi
+    """
+
+    SERVERS, MEMBERS, SECONDS = 600, 40, 20
+
+    def setUp(self):
+        super().setUp()
+        self.execute("INSERT INTO server_configs (guild_id) SELECT guild FROM generate_series(1, %s) AS guild",
+                     (self.SERVERS,))
+        # Each member is in two servers next to each other, so their numbers are added up across servers
+        self.execute(
+            """
+            INSERT INTO hof_wrapped (guild_id, user_id, year, reaction_count, hof_message_posts, most_used_channels,
+                                     most_used_emojis, fan_of_users, users_fans, user_ranks, messages_sent)
+            SELECT guild, (guild / 2) * 100 + member, %s, 0, member %% 7,
+                   '{"500": 3, "501": 1}', '{"🔥": 5, "💀": 1}', '{"2": 5}', '{"7": 4, "8": 2}', '{}', 100
+            FROM generate_series(1, %s) AS guild, generate_series(1, %s) AS member
+            """, (version.WRAPPED_YEAR, self.SERVERS, self.MEMBERS))
+
+    def test_everyones_totals_for_hall_of_fames_servers(self):
+        started = time.perf_counter()
+        totals = hof_wrapped_repo.get_global_wrapped_totals(self.connection, version.WRAPPED_YEAR)
+        took = time.perf_counter() - started
+
+        self.assertLess(took, self.SECONDS, f"everyone's totals took {took:.1f}s")
+        self.assertEqual((self.SERVERS // 2 + 1) * self.MEMBERS, len(totals))
+        # Member 3 of servers 2 and 3: 3 posts, 6 received, 5 given, 6 emojis and 2 channels in each, added up
+        self.assertEqual(dict(zip(hof_wrapped_repo.GLOBAL_FIELDS, (6, 12, 10, 12, 4, 6, 200))),
+                         hof_wrapped_repo.get_member_global_wrapped(self.connection, 103, version.WRAPPED_YEAR))
 
 
 if __name__ == "__main__":

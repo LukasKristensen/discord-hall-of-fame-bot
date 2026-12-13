@@ -311,6 +311,32 @@ class WalkCardTests(unittest.TestCase):
         self.assertIn("`#8` posts\n", text)
         self.assertNotIn("top ", text)
 
+    def test_a_rank_in_the_bottom_half_here_keeps_its_worldwide_percentage(self):
+        text = texts(self.card(walk(global_places={"hallOfFameMessagePosts": (4, 1000)}),
+                               user_ranks=json.dumps({"hallOfFameMessagePosts": 8})))
+
+        self.assertIn("`#8` posts · top 0.4% worldwide\n", text)
+        self.assertNotIn("here", text)
+
+    def test_a_rank_past_the_servers_member_count_shows_no_percentage_here(self):
+        """A rank stored before the member count was, so the two disagree, is not turned into a percentage"""
+        text = texts(self.card(walk(), user_ranks=json.dumps({"hallOfFameMessagePosts": 12})))
+
+        self.assertIn("`#12` posts\n", text)
+
+    def test_every_chip_on_the_card_is_closed_on_its_own_line(self):
+        """An odd backtick would run a chip on into the text after it, in Discord as in any markdown"""
+        text = texts(self.card(walk(fame_place=(1, 7), global_places={"fameRate": (10, 1000)})))
+
+        for line in text.split("\n"):
+            self.assertEqual(0, line.count("`") % 2, line)
+
+    def test_the_card_draws_no_column_blocks(self):
+        """The block characters are seldom in Discord's code font, so they come from a wider one and drift"""
+        text = texts(self.card(walk()))
+
+        self.assertFalse(set(text) & set("▁▂▃▄▅▆▇█"))
+
     def test_a_neighbour_stored_without_a_rank_has_an_arrow(self):
         text = texts(self.card(walk(rival=(55, 7, None), behind=(56, 1, None))))
 
@@ -477,6 +503,37 @@ class BarTests(unittest.TestCase):
                          {len("`Mar ▰▰▰▰▰▰▰▰ 12`")})
         self.assertIn("`Apr ▰▰▱▱▱▱▱▱  3`", lines[3])
 
+    def test_month_chips_are_padded_with_spaces_discord_keeps(self):
+        """
+        Markdown drops a plain space from each end of a code chip and Discord can fold a run of them, so the padding
+        that keeps the right column level is no-break spaces, and a chip never starts or ends with a plain one
+        """
+        dated = [{"written": at(3, 1)}] * 120 + [{"written": at(8, 1)}] * 4
+        for line in wrapped_card.month_chart(dated).split("\n"):
+            left, right = line.split("  ")
+            for chip in (left, right):
+                inside = chip.strip("`")
+                self.assertEqual(f"`{inside}`", chip)
+                self.assertNotEqual(" ", inside[0])
+                self.assertNotEqual(" ", inside[-1])
+                self.assertNotIn("  ", inside)
+        self.assertIn("`Aug ▰▱▱▱▱▱▱▱   4`", wrapped_card.month_chart(dated))
+
+    def test_a_month_chart_line_is_as_wide_whatever_the_counts(self):
+        """Three-digit counts widen every chip alike, so the columns stay level and the line grows by two"""
+        few = wrapped_card.month_chart([{"written": at(month, 1)} for month in range(1, 13)]).split("\n")
+        many = wrapped_card.month_chart([{"written": at(3, 1)}] * 999).split("\n")
+
+        self.assertEqual(1, len({len(line) for line in few}))
+        self.assertEqual({len(few[0]) + 4}, {len(line) for line in many})
+
+    def test_one_month_with_posts_fills_its_bar_and_leaves_the_rest_empty(self):
+        lines = wrapped_card.month_chart([{"written": at(12, 31, hour=23)}]).split("\n")
+        none = "▱" * wrapped_card.MONTH_BAR_WIDTH
+
+        self.assertEqual("`Jun " + none + "  `  `Dec ▰▰▰▰▰▰▰▰ 1`", lines[5])
+        self.assertEqual(11, sum(line.count(none) for line in lines))
+
     def test_the_hour_is_a_discord_timestamp(self):
         self.assertEqual(timestamp(datetime.datetime(YEAR, 12, 1, 23, tzinfo=datetime.timezone.utc), "t"),
                          wrapped_card.hour_timestamp(23, YEAR))
@@ -600,6 +657,21 @@ class TopPercentTests(unittest.TestCase):
         self.assertIsNone(wrapped_card.top_percent(None, 10))
         self.assertIsNone(wrapped_card.top_percent(1, 0))
 
+    def test_the_first_of_very_many_is_never_shown_as_none(self):
+        self.assertEqual("0.1%", wrapped_card.top_percent(1, 1_000_000))
+
+    def test_the_step_from_tenths_to_whole_percents(self):
+        self.assertEqual("0.9%", wrapped_card.top_percent(9, 1000))
+        self.assertEqual("1%", wrapped_card.top_percent(1, 100))
+        self.assertEqual("1%", wrapped_card.top_percent(99, 10000))
+        self.assertEqual("2%", wrapped_card.top_percent(101, 10000))
+
+    def test_the_edge_of_the_top_half(self):
+        self.assertEqual("50%", wrapped_card.top_percent(50, 100))
+        self.assertIsNone(wrapped_card.top_percent(51, 100))
+        self.assertEqual("50%", wrapped_card.top_percent(1, 2))
+        self.assertIsNone(wrapped_card.top_percent(1, 1), "the only member counted is not top of anything")
+
 
 class FamePlaceTests(unittest.TestCase):
     def place(self, rates, **row):
@@ -635,17 +707,18 @@ class GlobalPlacesTests(unittest.TestCase):
         self.addCleanup(wrapped_card._global_totals.clear)
         self.reads = 0
 
-    def places(self, own, hidden=False, now=100.0):
-        def totals(_connection, _year):
+    def places(self, own, hidden=False, now=100.0, year=YEAR, rows=GLOBAL_ROWS):
+        def totals(_connection, read_year):
             self.reads += 1
-            return list(GLOBAL_ROWS)
+            self.assertEqual(year, read_year)
+            return list(rows)
 
         own = dict(zip(wrapped_card.hof_wrapped_repo.GLOBAL_FIELDS, own))
         with mock.patch.object(wrapped_card.global_profile_repo, "is_hidden", lambda *_args: hidden), \
                 mock.patch.object(wrapped_card.hof_wrapped_repo, "get_member_global_wrapped", lambda *_args: own), \
                 mock.patch.object(wrapped_card.hof_wrapped_repo, "get_global_wrapped_totals", totals), \
                 mock.patch.object(wrapped_card.time, "monotonic", lambda: now):
-            return wrapped_card.global_places(object(), USER_ID, YEAR)
+            return wrapped_card.global_places(object(), USER_ID, year)
 
     def test_every_number_placed_among_members_with_some_of_it(self):
         """5 posts, 20 received, 2 given, 3 channels, 1 in 10; 9 posts in 3 messages has no rate to rank"""
@@ -678,6 +751,65 @@ class GlobalPlacesTests(unittest.TestCase):
 
         self.places(own, now=100.0 + wrapped_card.GLOBAL_TOTALS_SECONDS)
         self.assertEqual(2, self.reads)
+
+    def test_each_year_has_its_own_totals(self):
+        own = (5, 1, 1, 1, 1, 5, 50)
+        self.places(own)
+        self.places(own, year=YEAR - 1)
+
+        self.assertEqual(2, self.reads)
+
+    def test_hiding_totals_counts_at_once_though_everyones_are_kept(self):
+        own = (5, 1, 1, 1, 1, 5, 50)
+        self.assertTrue(self.places(own))
+
+        self.assertEqual({}, self.places(own, hidden=True))
+        self.assertEqual(1, self.reads)
+
+    def test_the_only_member_counted_gets_no_worldwide_percentage(self):
+        """Their totals are newer than the kept ones, which are empty, so they are 1 of 1: top of nothing"""
+        places = self.places((5, 1, 0, 0, 1, 5, 50), rows=[])
+
+        self.assertEqual((1, 1), places["hallOfFameMessagePosts"])
+        self.assertIsNone(wrapped_card.top_percent(*places["hallOfFameMessagePosts"]))
+
+
+class GlobalTotalsLoadTests(unittest.TestCase):
+    """
+    Everyone's totals at the size of Hall of Fame, a quarter of a million members, made into places in memory. The
+    database's part is timed in tests/integration; this is the bot's own part, done once an hour and for each card
+    """
+
+    SECONDS = 15
+
+    def setUp(self):
+        wrapped_card._global_totals.clear()
+        self.addCleanup(wrapped_card._global_totals.clear)
+
+    def test_a_quarter_of_a_million_members(self):
+        import random
+        import time as clock
+
+        draw = random.Random(2026)
+        rows = [(draw.randint(0, 40), draw.randint(0, 400), draw.randint(0, 400), draw.randint(0, 900),
+                 draw.randint(0, 12), draw.randint(0, 40), draw.randint(0, 5000)) for _ in range(260_000)]
+        fields = list(wrapped_card.hof_wrapped_repo.GLOBAL_FIELDS)
+        members = [dict(zip(fields, row)) for row in rows[:1000]]
+        cards = iter(members)
+
+        started = clock.perf_counter()
+        with mock.patch.object(wrapped_card.global_profile_repo, "is_hidden", lambda *_args: False), \
+                mock.patch.object(wrapped_card.hof_wrapped_repo, "get_member_global_wrapped",
+                                  lambda *_args: next(cards)), \
+                mock.patch.object(wrapped_card.hof_wrapped_repo, "get_global_wrapped_totals", lambda *_args: rows):
+            places = [wrapped_card.global_places(object(), USER_ID, YEAR) for _ in members]
+        took = clock.perf_counter() - started
+
+        self.assertLess(took, self.SECONDS, f"everyone's totals and 1,000 cards took {took:.1f}s")
+        top = max(range(1000), key=lambda index: members[index]["hallOfFameMessagePosts"])
+        place, counted = places[top]["hallOfFameMessagePosts"]
+        self.assertEqual(sum(1 for row in rows if row[0] > 0), counted)
+        self.assertEqual(1 + sum(1 for row in rows if row[0] > members[top]["hallOfFameMessagePosts"]), place)
 
 
 class SendWrappedTests(unittest.IsolatedAsyncioTestCase):
