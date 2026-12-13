@@ -48,7 +48,19 @@ share of connections each server may hold (`reaction_connections_per_server` in 
 `--server-share` here). Pass `--server-share` equal to `--pool-size` to see the bot without it: the
 slow server takes every connection and other servers' reactions are dropped. With the share, only the
 slow server's own reactions wait or drop. Note that `storm` puts every hot message in that first
-server, so the share also caps how fast one very busy server is served.
+server, so the share also caps how fast one very busy server is served. The slow server's own stale or
+missing posts are shown apart (`slow server, stale/missed`) rather than failing the run.
+
+**`--rate-limit-wait`** is the longest the bot sleeps for one rate limit (`max_ratelimit_timeout`,
+`discord_rate_limit_wait_seconds` in `main.py`, 30 seconds). A round trip slower than that fails at
+once with `discord.RateLimited`, as discord.py does, and the reaction is dropped and logged once for the
+server. Set it below `--slow-server-latency` to see that, and to `0` to see the bot sleep out every
+rate limit as it did before #113:
+
+```
+python tests/stress/reaction_storm.py --scenario spread --events 600 --slow-server-latency 1.5 --connection-timeout 1 --rate-limit-wait 0
+python tests/stress/reaction_storm.py --scenario spread --events 600 --slow-server-latency 1.5 --connection-timeout 1 --rate-limit-wait 1
+```
 
 ### What it checks
 

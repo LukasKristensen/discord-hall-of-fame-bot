@@ -215,11 +215,14 @@ class TrackedMessage:
 class FakeChannel:
     """A channel whose every call costs a Discord round trip."""
 
-    def __init__(self, channel_id, guild, latency, stats):
+    def __init__(self, channel_id, guild, latency, stats, rate_limit_wait=0.0):
         self.id = channel_id
         self.guild = guild
         self.latency = latency
         self.stats = stats
+        # The longest the bot sleeps for one rate limit (max_ratelimit_timeout). A round trip slower
+        # than that fails at once with discord.RateLimited, as discord.py does. 0 sleeps it out
+        self.rate_limit_wait = rate_limit_wait
         self.messages = {}
         self.posted = []
         self.next_id = channel_id * 1000
@@ -229,6 +232,9 @@ class FakeChannel:
 
     async def _round_trip(self):
         self.stats["discord_calls"] += 1
+        if self.rate_limit_wait and self.latency > self.rate_limit_wait:
+            self.stats["rate_limited_calls"] += 1
+            raise discord.RateLimited(self.latency)
         await asyncio.sleep(self.latency)
 
     async def fetch_message(self, message_id):
@@ -399,8 +405,8 @@ class Harness:
             # held every connection on 8 December 2026
             latency = (options.slow_server_latency if guild_index == 0 and options.slow_server_latency
                        else options.discord_latency)
-            source_channel = FakeChannel(2000 + guild_index, guild, latency, self.stats)
-            target_channel = FakeChannel(3000 + guild_index, guild, latency, self.stats)
+            source_channel = FakeChannel(2000 + guild_index, guild, latency, self.stats, options.rate_limit_wait)
+            target_channel = FakeChannel(3000 + guild_index, guild, latency, self.stats, options.rate_limit_wait)
             self.channels[source_channel.id] = source_channel
             self.channels[target_channel.id] = target_channel
             self.server_classes[guild_id] = build_server(guild_id, target_channel.id, options.threshold)
@@ -422,6 +428,9 @@ class Harness:
             self.stats["log_lines"] += 1
             if "exhausted" in text:
                 self.errors["pool exhausted"] += 1
+                self.dropped_by_server[server_id] += 1
+            elif text == events.RATE_LIMITED_REACTION_LOG:
+                self.errors["rate-limited past the wait limit"] += 1
                 self.dropped_by_server[server_id] += 1
             elif "behind this server's other reactions" in text:
                 self.errors["waited behind its own server's share"] += 1
@@ -559,6 +568,8 @@ def report(harness):
     print(f"  wall time               {wall:.2f}s  ({options.events / wall:.0f} events/s)")
     print(f"  discord calls           {stats['discord_calls']}  "
           f"({stats['discord_calls'] / max(1, options.events):.1f} per event)")
+    if stats["rate_limited_calls"]:
+        print(f"  rate-limited, failed fast {stats['rate_limited_calls']}")
     print(f"  database reads/writes   {harness.store.reads} / {harness.store.writes}")
     print()
     print(f"  pool peak in flight     {harness.pool.peak_in_flight} of {options.pool_size}")
@@ -678,6 +689,10 @@ def parse_args(argv=None):
     parser.add_argument("--server-share", type=int, default=main.reaction_connections_per_server,
                         help="connections one server's reactions may hold at once, matching "
                              "reaction_connections_per_server in main.py")
+    parser.add_argument("--rate-limit-wait", type=float, default=main.discord_rate_limit_wait_seconds,
+                        help="the longest the bot sleeps for one Discord rate limit, matching "
+                             "discord_rate_limit_wait_seconds in main.py. A round trip slower than this "
+                             "fails at once. 0 sleeps out every one, as the bot did before #113")
     parser.add_argument("--connection-timeout", type=float, default=30.0,
                         help="seconds an event waits for a free connection before giving up")
     parser.add_argument("--seed", type=int, default=1, help="seed, so a run can be repeated")

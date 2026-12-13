@@ -33,6 +33,12 @@ old_message_edit_pause = datetime.timedelta(minutes=15)
 # refused an edit with OLD_MESSAGE_EDIT_LIMIT_CODE. Newer posts are not limited, so they keep updating.
 # The stored counts keep updating meanwhile, and the next reaction after the pause brings the post up to date
 old_message_edits_paused_until = {}
+# How long a safety check or take-down Discord rate-limits is retried in the background, in total, before the
+# developer is paged to check the post by hand. A flagged post may stay visible meanwhile, so it is never just
+# dropped the way an ordinary reaction is
+safety_retry_limit_seconds = 15 * 60
+# What each safety retry in the background is, by what it does and the board post, so a post is retried once
+pending_safety_retries = {}
 # The most posts credited to one member, across every server. It keeps what the bot stores about any one
 # member small enough that /my_data can always send them all of it, which data protection law entitles
 # them to: 10,000 posts is a file of about 2.5 MB. Posts past it still reach the server's board, but are
@@ -110,12 +116,66 @@ async def fetch_raw_components(bot, channel_id: int, message_id: int):
     A message's components as Discord sends them, where a Components V2 post carries the scanning results of
     its media. One request, made once per new post
     :return: The raw components, or None when they cannot be read
+    :raises discord.RateLimited: When Discord asked for a longer wait than the bot sleeps. The scan results are
+        then unknown rather than clean, so the caller retries through run_safety_action
     """
     try:
         data = await bot.http.get_message(channel_id, message_id)
     except (discord.HTTPException, AttributeError):
         return None
     return data.get("components") if isinstance(data, dict) else None
+
+
+async def run_safety_action(key, action, bot: discord.Client, guild_id) -> bool:
+    """
+    Check a board post for flagged media or take it down, now, and when Discord rate-limits it, again in the
+    background until it goes through. A reaction drops on a rate limit and the next one catches up, but a
+    flagged post would stay visible, so this one is not dropped. The retries hold no database connection,
+    so the action must not use one
+    :param key: What the action is and the board post it is about, so each is retried once at a time
+    :param action: An async callable doing the whole check or take-down, safe to run again
+    :param bot: The Discord bot, for the log
+    :param guild_id: The server, for the log
+    :return: What the action returned, or False when it is left to the background
+    """
+    try:
+        return await action()
+    except discord.RateLimited as error:
+        pending = pending_safety_retries.get(key)
+        if pending is None or pending.done():
+            pending_safety_retries[key] = asyncio.create_task(
+                retry_safety_action(key, action, bot, guild_id, error.retry_after))
+        return False
+
+
+async def retry_safety_action(key, action, bot: discord.Client, guild_id, wait: float):
+    """
+    Run a rate-limited safety check or take-down again after each wait Discord asks for, until it goes through
+    or the waits add up to more than safety_retry_limit_seconds, which pages the developer
+    """
+    waited = 0.0
+    try:
+        while True:
+            if waited + wait > safety_retry_limit_seconds:
+                await logging(bot, f"Gave up on a safety check or take-down of board post {key[1]} after Discord "
+                                   f"rate-limited it for {waited:.0f} seconds, with {wait:.0f} more asked for. "
+                                   f"Check the post by hand", guild_id, log_level=log_type.CRITICAL)
+                return
+            await asyncio.sleep(wait)
+            waited += wait
+            try:
+                await action()
+                return
+            except discord.RateLimited as error:
+                wait = error.retry_after
+    except discord.NotFound:
+        # The post was deleted meanwhile, which takes it down just as well
+        pass
+    except Exception as error:
+        await logging(bot, f"A safety check or take-down retried after a rate limit failed: {error}", guild_id)
+    finally:
+        if pending_safety_retries.get(key) is asyncio.current_task():
+            del pending_safety_retries[key]
 
 
 def has_flagged_media(message, board, raw_components=None) -> bool:
@@ -214,7 +274,11 @@ async def validate_message(reaction_event: discord.RawReactionActionEvent, bot: 
             # Posted before the rule existed, or Discord flagged its media since. Hidden like a post below
             # the threshold, so it is restored below once the rule stops applying, such as when the board
             # is made age-restricted too
-            await hide_post(db_message, bot, target_channel, source_message, for_safety=True)
+            # Retried in the background when Discord rate-limits it, as the post would otherwise stay up
+            await run_safety_action(
+                ("hide", db_message.get("hall_of_fame_message_id")),
+                lambda: hide_post(db_message, bot, target_channel, source_message, for_safety=True),
+                bot, guild_id)
         return
 
     if target_channel is None:
@@ -430,6 +494,15 @@ async def take_down_flagged_post(post: discord.Message, board, bot: discord.Clie
     """
     if not has_flagged_media(post, board, raw_components):
         return False
+    return await run_safety_action(("take down", post.id),
+                                   lambda: blank_flagged_post(post, bot, guild_id), bot, guild_id)
+
+
+async def blank_flagged_post(post: discord.Message, bot: discord.Client, guild_id: int) -> bool:
+    """
+    The take-down itself, for a post found flagged. Raises discord.RateLimited for run_safety_action to retry
+    :return: True when the post was taken down
+    """
     try:
         if not await blank_post(post):
             return False
@@ -439,6 +512,22 @@ async def take_down_flagged_post(post: discord.Message, board, bot: discord.Clie
     await logging(bot, "Took down a board post whose media Discord's content scanning flagged", guild_id,
                   log_level=log_type.SYSTEM, validate_for_duplicates=True)
     return True
+
+
+async def check_post_for_flagged_media(post: discord.Message, board, bot: discord.Client, guild_id: int) -> bool:
+    """
+    Read a board post's scanning results back and take it down when its media is flagged. A Components V2 post
+    carries them only in its raw components, which discord.py does not keep. When Discord rate-limits the
+    read, the results are unknown rather than clean, so the read and the take-down are retried together
+    :return: True when the post was taken down
+    """
+    async def check():
+        raw_components = await fetch_raw_components(bot, board.id, post.id)
+        if not has_flagged_media(post, board, raw_components):
+            return False
+        return await blank_flagged_post(post, bot, guild_id)
+
+    return await run_safety_action(("check", post.id), check, bot, guild_id)
 
 
 async def remove_embed(message, bot: discord.Client, target_channel_id: int, guild_id=None, always: bool = False):
@@ -588,7 +677,18 @@ async def post_hall_of_fame_message(message: discord.Message, bot: discord.Clien
                 int(hall_of_fame_message.id), count, int(message.author.id), datetime.datetime.now(timezone.utc),
                 None, author_post_limit=member_post_limit)
     except Exception as e:
-        await hall_of_fame_message.delete()
+        try:
+            await hall_of_fame_message.delete()
+        except Exception as cleanup_error:
+            # The post stays up with nothing stored, so the next reaction may post it again. Reported on its own,
+            # so it does not replace the error that got here, which is still handled below
+            await logging(bot, f"Could not take back a board post that was not stored: {cleanup_error}",
+                          message.guild.id, log_level=log_type.CRITICAL)
+        if isinstance(e, discord.RateLimited):
+            # Counting asks Discord who reacted, and it asked for a longer wait than the bot sleeps. Nothing
+            # is broken, so it is not a page: the reaction path logs it once for the server, and the next
+            # reaction posts the message again
+            raise
         await logging(bot, e, message.guild.id, log_level=log_type.CRITICAL)
         return
 
@@ -612,8 +712,7 @@ async def post_hall_of_fame_message(message: discord.Message, bot: discord.Clien
     # Checked once stored, so a post taken down here can still be restored. A Components V2 post carries its
     # media's scanning results only in its raw components, which discord.py does not keep, so they are read
     # back. Results that arrive later come through events.on_raw_message_edit
-    raw_components = await fetch_raw_components(bot, target_channel.id, hall_of_fame_message.id)
-    await take_down_flagged_post(hall_of_fame_message, target_channel, bot, message.guild.id, raw_components)
+    await check_post_for_flagged_media(hall_of_fame_message, target_channel, bot, message.guild.id)
 
     if at_post_limit and message.author.id not in members_at_post_limit_logged:
         members_at_post_limit_logged.add(message.author.id)
@@ -843,8 +942,7 @@ async def recheck_shown_post(post, bot: discord.Client, board, guild_id: int) ->
     """
     if not is_components_v2(post):
         return False
-    raw_components = await fetch_raw_components(bot, board.id, post.id)
-    return await take_down_flagged_post(post, board, bot, guild_id, raw_components)
+    return await check_post_for_flagged_media(post, board, bot, guild_id)
 
 
 def board_topic_is_ours(topic) -> bool:
@@ -1061,7 +1159,12 @@ async def logging(bot: discord.Client, message, server_id=None, new_value=None, 
             return  # Do not send duplicate error message
 
         message_prefix = "<@230698327589650432> " if log_level == log_type.CRITICAL and ping_developer else ""
-        await channel.send(f"{message_prefix}```diff\n{date_formatted_message}\n```")
+        try:
+            await channel.send(f"{message_prefix}```diff\n{date_formatted_message}\n```")
+        except discord.RateLimited:
+            # The log channel itself is rate-limited, which a burst of errors can do. Logging is called from
+            # error handlers, so raising here would turn every reported error into an unhandled one
+            print(f"Log channel rate-limited, so this was not posted: {date_formatted_message}", flush=True)
 
 
 # The short field of the feedback form is a title, and the long one goes into a single embed field, which
@@ -1155,10 +1258,14 @@ async def create_feedback_form(interaction: discord.Interaction, bot, topic: str
                 on_sent(feedback_interaction.user.id)
             try:
                 await target_channel.send(embed=embed)
-            except Exception:
+            except Exception as error:
                 # A form that failed does not count toward the member's daily limit
                 if on_unsent is not None:
                     on_unsent(feedback_interaction.user.id)
+                if isinstance(error, discord.RateLimited):
+                    # A form has no error handler that answers, so the member would only see that it failed
+                    await feedback_interaction.response.send_message(messages.COMMAND_RATE_LIMITED, ephemeral=True)
+                    return
                 raise
             await feedback_interaction.response.send_message(messages.FEEDBACK_SENT, ephemeral=True)
 
