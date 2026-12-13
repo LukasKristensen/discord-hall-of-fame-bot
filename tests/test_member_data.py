@@ -1476,7 +1476,7 @@ class OptingOutWhileAPostIsSentTests(unittest.IsolatedAsyncioTestCase):
                 unittest.mock.patch.object(utils, "create_embed", no_embed), \
                 unittest.mock.patch.object(utils, "reaction_count", count), \
                 unittest.mock.patch.object(utils, "create_post_view", no_embed):
-            await utils.post_hall_of_fame_message(message, bot, FakeConnection(), 100, 5)
+            await utils.post_hall_of_fame_message(message, bot, utils.lend_connection(FakeConnection()), 100, 5)
 
         self.assertEqual([], stored)
         self.assertEqual([True], deleted)
@@ -1574,7 +1574,7 @@ class NotFeaturedPostingTests(unittest.IsolatedAsyncioTestCase):
                 unittest.mock.patch.object(utils, "create_embed", no_embed), \
                 unittest.mock.patch.object(utils, "reaction_count", count), \
                 unittest.mock.patch.object(utils, "create_post_view", no_embed):
-            await utils.post_hall_of_fame_message(message, bot, FakeConnection(), 100, 5)
+            await utils.post_hall_of_fame_message(message, bot, utils.lend_connection(FakeConnection()), 100, 5)
 
         self.assertEqual([], sent)
         self.assertEqual([], stored)

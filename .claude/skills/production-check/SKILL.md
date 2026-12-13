@@ -100,6 +100,13 @@ This is a review. Report findings first and fix only what the user agrees to, as
   shows in a new way that `PRIVACY.md` or `TERMS.md` does not describe goes under "Would break or
   degrade production", since the published policy would be wrong on deploy.
 
+**Comments and documentation**
+- Comments, docstrings (tests included), the README and other docs the branch adds or changes describe
+  the code as it is, objectively. Flag any that tell history or a cause: a date or incident, an issue or
+  PR number, "used to", "before", "now" or "no longer". Rewrite them to say what the code does and why
+  the design holds; the history belongs in the commit message, the PR and `CHANGELOG.md`. List these
+  as findings, not as production breakage.
+
 **Tools that run outside the bot**
 - `server_stats.py` and the `stats` package must stay importable without a display (headless
   matplotlib) and must keep their public entry points.

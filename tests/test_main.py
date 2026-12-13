@@ -865,8 +865,9 @@ class ConnectionSlotTests(MainTestCase):
 
 class ServerReactionShareTests(MainTestCase):
     """
-    A reaction holds its connection while Discord rate-limits it. Without a share per server, one
-    rate-limited server held every connection and every other server's reactions were dropped.
+    Each server may have only a share of the connections in use for its reactions, so a server that
+    Discord is rate-limiting cannot leave the other servers without one. A reaction borrows a connection
+    only around its statements, and the share is a safety net on top of that.
     """
 
     SLOW_GUILD = GUILD_ID
@@ -887,13 +888,16 @@ class ServerReactionShareTests(MainTestCase):
         self.handled = []
         self.levels = []
 
-        async def handle(payload, _bot, _connection, _server_class):
+        async def handle(payload, _bot, borrow_connection, _server_class):
             guild_id = payload.guild_id
             self.in_flight[guild_id] = self.in_flight.get(guild_id, 0) + 1
             self.peak[guild_id] = max(self.peak.get(guild_id, 0), self.in_flight[guild_id])
             try:
+                # The reaction path's statements, on a connection given back before Discord is called
+                async with borrow_connection():
+                    pass
                 if guild_id == self.SLOW_GUILD:
-                    # Stands in for discord.py sleeping out a rate limit with the connection held
+                    # Stands in for discord.py sleeping out a rate limit
                     await self.release.wait()
                 self.handled.append(payload.message_id)
             finally:
@@ -974,6 +978,19 @@ class ServerReactionShareTests(MainTestCase):
 
     def test_the_share_leaves_room_for_other_servers(self):
         self.assertLess(main.reaction_connections_per_server, main.database_pool_size)
+
+    async def test_a_server_waiting_on_discord_holds_no_connection(self):
+        """Without the share, more of one server's reactions wait on Discord than there are connections."""
+        self.patch(main, "server_reaction_slots", main.concurrency.KeyedSlots(100))
+        slow = [self.react(self.SLOW_GUILD, message_id) for message_id in range(10, 16)]
+        await asyncio.sleep(0.01)
+
+        self.assertEqual(6, self.in_flight[self.SLOW_GUILD])
+        self.assertEqual(self.pool.handed_out, self.pool.returned)
+        await asyncio.wait_for(main.handle_raw_reaction(self.payload(self.QUIET_GUILD, 99), "on_raw_reaction_add"), 0.5)
+        self.assertIn(99, self.handled)
+        self.release.set()
+        await asyncio.gather(*slow)
 
 
 class CommandTestCase(MainTestCase):

@@ -116,22 +116,30 @@ async def bot_login(bot: discord.Client, tree):
     await utils.logging(bot, f"Total servers: {len(bot.guilds)}")
 
 
-async def on_raw_reaction(message: discord.RawReactionActionEvent, bot: discord.Client, connection, server_config):
+async def on_raw_reaction(message: discord.RawReactionActionEvent, bot: discord.Client, borrow_connection,
+                          server_config):
     """
     Event handler for when a reaction is added to a message
     :param message: The message that the reaction was removed from
     :param bot: The bot client
-    :param connection:
+    :param borrow_connection: Returns an async context manager lending a database connection. The reaction
+        borrows one for each group of statements and gives it back before calling Discord, so none is held
+        while Discord makes the bot wait
     :param server_config: The in memory configuration of the server the reaction happened in
     :return: None
     """
 
     try:
-        await utils.validate_message(message, bot, connection, server_config)
+        await utils.validate_message(message, bot, borrow_connection, server_config)
+    except concurrency.ConnectionWaitTimeout:
+        # A connection borrowed partway through the reaction did not come free in time. handle_raw_reaction
+        # handles that for every reaction alike, so it is not reported here as an error in the reaction.
+        # A Discord timeout is an error in the reaction like any other, reported below
+        raise
     except discord.RateLimited:
-        # Discord asked for a longer wait than the bot sleeps with a connection held (#113), so the
-        # reaction is dropped, and the next one on the message catches up. Logged without the wait,
-        # which differs every time, so a server being rate-limited is one line rather than one a reaction
+        # Discord asked for a longer wait than the bot sleeps for one rate limit, so the reaction is
+        # dropped, and the next one on the message catches up. Logged without the wait, which differs
+        # every time, so a server being rate-limited is one line rather than one a reaction
         await utils.logging(bot, RATE_LIMITED_REACTION_LOG, message.guild_id, validate_for_duplicates=True)
     except Exception as e:
         # A message that has been deleted since it was reacted to is ordinary, and reporting it

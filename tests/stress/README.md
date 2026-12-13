@@ -38,24 +38,25 @@ by the number of *distinct* hot messages, not by the number of events.
 
 **`spread`** lands reactions across many different messages, which is what a busy evening across
 many servers actually looks like. This is what tests the pool, because every distinct message is a
-connection held for the length of a Discord round trip.
+reaction in flight at once. A reaction borrows a connection only around its statements and gives it
+back before each Discord call, so each one holds a connection for milliseconds, not for a round trip.
 
 Run both. A change that helps one can hurt the other.
 
 **`--slow-server-latency`** makes every Discord call in the first server take that long, as if Discord
-were rate-limiting it. A reaction keeps its connection while it waits, so this is what tests the
-share of connections each server may hold (`reaction_connections_per_server` in `main.py`, or
-`--server-share` here). Pass `--server-share` equal to `--pool-size` to see the bot without it: the
-slow server takes every connection and other servers' reactions are dropped. With the share, only the
-slow server's own reactions wait or drop. Note that `storm` puts every hot message in that first
+were rate-limiting it. A reaction holds no connection while Discord makes it wait, so other servers lose
+nothing whatever the share. The share of reactions each server may have in flight
+(`reaction_connections_per_server` in `main.py`, or `--server-share` here) is a safety net: it drops the
+slow server's own reactions when they wait longer than `--connection-timeout` behind it. Pass a large
+`--server-share`, such as 1000, to run without it. Note that `storm` puts every hot message in that first
 server, so the share also caps how fast one very busy server is served. The slow server's own stale or
 missing posts are shown apart (`slow server, stale/missed`) rather than failing the run.
 
 **`--rate-limit-wait`** is the longest the bot sleeps for one rate limit (`max_ratelimit_timeout`,
 `discord_rate_limit_wait_seconds` in `main.py`, 30 seconds). A round trip slower than that fails at
 once with `discord.RateLimited`, as discord.py does, and the reaction is dropped and logged once for the
-server. Set it below `--slow-server-latency` to see that, and to `0` to see the bot sleep out every
-rate limit as it did before #113:
+server. Set it below `--slow-server-latency` to see that, and to `0` to have the bot sleep out every rate
+limit, however long:
 
 ```
 python tests/stress/reaction_storm.py --scenario spread --events 600 --slow-server-latency 1.5 --connection-timeout 1 --rate-limit-wait 0
@@ -85,8 +86,12 @@ the last two clear, the locks are fine and the pool is the problem.
 
 `pool peak in flight` against `pool exhausted` is the number to watch. Exhaustion is not graceful
 degradation: a starved event fails instantly and frees its slot, so the next one rushes in and fails
-too, while the working connections stay held for the length of a Discord round trip. The result is
-that a small overshoot drops most of the traffic rather than a proportional share.
+too. The result is that a small overshoot drops most of the traffic rather than a proportional share.
+
+`connection held` is how long each borrow kept its connection, and `borrows per event` how many a
+reaction took. A hold close to `--discord-latency` means a connection is being held across a Discord
+call again, which is what let one rate-limited server starve every other one. Each borrow also costs a
+commit, so many short borrows are not free: `connection time total` per event is the sum.
 
 `deepest lock queue` is how many events were waiting behind one message. Multiply by the per-event
 latency to get the delay the last person to react sees on a hot post.
@@ -102,8 +107,8 @@ in the order worth doing them:
    at a copy of production data instead, with `EXPLAIN ANALYZE` on the four queries in the reaction
    path, and check the indexes are actually used at real table sizes.
 2. **Real Discord rate limits.** discord.py queues internally when a channel's edit limit is hit,
-   which lengthens exactly the window during which a connection is held. The harness uses a fixed
-   latency instead, so it understates this.
+   which lengthens how long a reaction is in flight. The harness uses a fixed latency instead, so it
+   understates this.
 3. **Sustained load.** Everything here finishes in seconds. Connection leaks, memory growth in the
    caches and the duplicate-log filter, and slow degradation only show up over hours. Run the
    development bot in a busy test server for a day and watch resident memory and the pool.
