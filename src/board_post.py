@@ -90,7 +90,7 @@ async def reply_context(message: discord.Message, connection):
         reference_message = await message.channel.fetch_message(message.reference.message_id)
     except discord.NotFound:
         return None, True
-    except discord.HTTPException:
+    except (discord.HTTPException, discord.RateLimited):
         # The message that was replied to cannot be read, so the reply is posted on its own
         return None, False
     # A member who asked not to be featured is left off the board in replies too: their name, words and
@@ -127,7 +127,7 @@ async def forward_may_show(message: discord.Message, connection) -> bool:
         return False
     try:
         original = await channel.fetch_message(reference.message_id)
-    except discord.HTTPException:
+    except (discord.HTTPException, discord.RateLimited):
         return False
     if getattr(original, "message_snapshots", None):
         # A forward of a forward: its author forwarded the words but did not write them, and who did is one

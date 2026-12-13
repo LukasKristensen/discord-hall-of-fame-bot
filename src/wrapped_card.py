@@ -210,7 +210,7 @@ async def fetch_best_post(guild, summary: Summary):
         return None
     try:
         return await channel.fetch_message(summary.best_post_message_id)
-    except discord.HTTPException:
+    except (discord.HTTPException, discord.RateLimited):
         return None
 
 

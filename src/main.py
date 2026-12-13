@@ -64,6 +64,24 @@ connection_slots = asyncio.Semaphore(database_pool_size)
 # without limit; giving up is still visible in the log, where waiting quietly would not be
 connection_wait_timeout_seconds = 30
 
+# How many of those connections one server's reactions may hold at once. A reaction keeps its
+# connection while Discord makes it wait out a rate limit, so a busy server being rate-limited used
+# to hold all of them, and every other server's reactions were dropped waiting (8 December 2026, for
+# 17 minutes). With a share each, a rate-limited server only slows its own reactions. Reactions on
+# the same message already run one at a time, so this caps a server's different messages in flight
+reaction_connections_per_server = 4
+
+# The longest discord.py sleeps for one rate limit before giving up with discord.RateLimited. Without
+# it, it slept out every rate limit Discord asked for, up to 5 times per request, and a reaction kept its
+# connection all the while. 30 is the least discord.py allows (it raises anything lower to 30), and the
+# same as connection_wait_timeout_seconds: a reaction waiting on Discord any longer than the others wait
+# for a connection is better dropped. It bounds each wait, not the request: up to 5 waits of 30 seconds
+# each can still happen. A longer global rate limit fails the request that hit it too, but requests
+# queued behind it wait it out. Every request the bot makes is covered, commands and the daily task too,
+# except interaction replies, which discord.py sends without this limit. Making Wrapped runs on a bot of
+# its own in hof_wrapped.py, without the limit
+discord_rate_limit_wait_seconds = 30
+
 
 def create_connection_pool():
     """
@@ -76,6 +94,7 @@ def create_connection_pool():
         **environment.database_settings())
 
 message_locks = concurrency.KeyedLocks()
+server_reaction_slots = concurrency.KeyedSlots(reaction_connections_per_server)
 # Per member, not per server, so a limit follows the member into DMs and every server, user installs
 # included. Cleared by the daily task
 daily_command_cooldowns = {}
@@ -99,7 +118,8 @@ intents.message_content = True
 # DMs, where it could only fail. The commands that make sense anywhere opt in with user_install
 bot = discord_commands.Bot(command_prefix="/", intents=intents,
                            allowed_contexts=app_commands.AppCommandContext(guild=True),
-                           allowed_installs=app_commands.AppInstallationType(guild=True))
+                           allowed_installs=app_commands.AppInstallationType(guild=True),
+                           max_ratelimit_timeout=discord_rate_limit_wait_seconds)
 tree = bot.tree
 server_classes = {}
 bot_stats = BotStats()
@@ -373,10 +393,9 @@ async def on_ready():
 
         await events.post_wrapped()
         daily_task.start()
-
-        # Ensure commands are registered
-        await tree.sync()
-        await utils.logging(bot, "Command tree synced", log_level=log_type.SYSTEM)
+        # The commands were synced once already, in events.bot_login above, and nothing since changes them.
+        # A second global sync here only spent that endpoint's rate limit, and once a long rate limit raised,
+        # it reached the handler below and paged the developer
     except Exception as e:
         await utils.logging(bot, f"Error in on_ready: {e}", log_level=log_type.CRITICAL)
 
@@ -497,10 +516,29 @@ async def handle_raw_reaction(payload: discord.RawReactionActionEvent, event_nam
         try:
             server_class = server_classes[payload.guild_id]
 
-            async with get_db_connection(connection_pool) as connection:
-                await events.on_raw_reaction(payload, bot, connection, server_class)
+            # The server's share is taken before a connection, so reactions queued behind a slow server
+            # wait here, holding nothing the other servers need
+            async with server_reaction_slots.acquire(payload.guild_id, timeout=connection_wait_timeout_seconds):
+                async with get_db_connection(connection_pool) as connection:
+                    await events.on_raw_reaction(payload, bot, connection, server_class)
+        except concurrency.SlotWaitTimeout:
+            # Only this server's reactions are held up, most likely by Discord rate-limiting it, so it
+            # is an ordinary error rather than a page about the database
+            await utils.logging(bot, f"A reaction waited {connection_wait_timeout_seconds} seconds behind "
+                                     f"this server's other reactions and was dropped",
+                                payload.guild_id, log_level=log_type.ERROR, validate_for_duplicates=True)
         except Exception as e:
             await utils.logging(bot, f"Error in {event_name}: {e}", payload.guild_id, validate_for_duplicates=True)
+
+
+async def log_rate_limited_command(command_name: str, guild_id):
+    """
+    Log a command that Discord rate-limited past discord_rate_limit_wait_seconds. Without the wait, which
+    differs every time, so a member retrying during a long rate limit collapses into one line per server
+    """
+    await utils.logging(bot, f"Discord rate-limited /{command_name} past {discord_rate_limit_wait_seconds} "
+                             f"seconds, so it was not finished", guild_id,
+                        log_level=log_type.ERROR, validate_for_duplicates=True)
 
 
 @tree.error
@@ -514,6 +552,10 @@ async def on_app_command_error(interaction: discord.Interaction, error: app_comm
     elif isinstance(error, app_commands.TransformerError):
         # A value the command picker would not have let through, such as a number out of range
         content = f"`{error.value}` is not a valid value for this option."
+    elif isinstance(getattr(error, "original", None), discord.RateLimited):
+        content = messages.COMMAND_RATE_LIMITED
+        command_name = interaction.command.name if interaction.command is not None else "unknown"
+        await log_rate_limited_command(command_name, interaction.guild_id)
     else:
         content = messages.COMMAND_FAILED
         command_name = interaction.command.name if interaction.command is not None else "unknown"
@@ -1083,7 +1125,7 @@ async def save_settings(interaction: discord.Interaction, chosen: dict, errors: 
                 user=interaction.user.mention, threshold=server_class.reaction_threshold,
                 threshold_command=command_refs.SET_REACTION_THRESHOLD, config_command=command_refs.CONFIG),
                 allowed_mentions=discord.AllowedMentions.none())
-        except discord.HTTPException as e:
+        except (discord.HTTPException, discord.RateLimited) as e:
             # The board has moved either way, so the admin still hears that it worked
             lines.append(messages.SETTINGS_ANNOUNCEMENT_FAILED.format(channel=channel.mention))
             await utils.logging(bot, f"Could not post the Hall of Fame channel announcement: {e}",
@@ -1721,6 +1763,12 @@ async def leaderboard(interaction: discord.Interaction):
     async with get_db_connection(connection_pool) as connection:
         try:
             await commands.server_leaderboard(interaction, connection, month_emoji, all_time_emoji)
+        except discord.RateLimited:
+            # It looks up a member per place, so a busy server is the likeliest to be rate-limited. No
+            # cooldown is started, so a member may retry, and each retry must not post a line of its own
+            await log_rate_limited_command("leaderboard", interaction.guild_id)
+            await send_error(interaction, messages.COMMAND_RATE_LIMITED)
+            return
         except Exception as e:
             await utils.logging(bot, f"Error in leaderboard command: {e}", interaction.guild_id)
             # The command was deferred, so without this the member is left watching it think forever
@@ -1771,7 +1819,9 @@ async def set_hall_of_fame_channel(interaction: discord.Interaction, channel: di
         needs_setup = (server_class is None
                        or server_config_repo.check_if_guild_exists(connection, interaction.guild_id) is False)
         if needs_setup:
-            new_server_class = await events.guild_join(interaction.guild, connection, bot, channel)
+            # A rate limit reaches on_app_command_error, which tells the member to try again in a minute
+            new_server_class = await events.guild_join(interaction.guild, connection, bot, channel,
+                                                       raise_rate_limited=True)
             if new_server_class is None:
                 await send_error(interaction, messages.HOF_CHANNEL_SETUP_FAILED.format(channel=channel.mention))
                 return
@@ -1793,7 +1843,7 @@ async def set_hall_of_fame_channel(interaction: discord.Interaction, channel: di
             user=interaction.user.mention, threshold=server_class.reaction_threshold,
             threshold_command=command_refs.SET_REACTION_THRESHOLD, config_command=command_refs.CONFIG),
             allowed_mentions=discord.AllowedMentions.none())
-    except discord.HTTPException as e:
+    except (discord.HTTPException, discord.RateLimited) as e:
         # The board has moved either way, so the member still hears that it worked
         await utils.logging(bot, f"Could not post the Hall of Fame channel announcement: {e}",
                             interaction.guild.id, str(channel.id), log_level=log_type.COMMAND)
@@ -1920,6 +1970,7 @@ if __name__ == "__main__":
         # of wait, so both are made fresh for each run
         connection_slots = asyncio.Semaphore(database_pool_size)
         message_locks = concurrency.KeyedLocks()
+        server_reaction_slots = concurrency.KeyedSlots(reaction_connections_per_server)
         try:
             bot.run(TOKEN)
         except Exception as e:
