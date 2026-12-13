@@ -310,7 +310,7 @@ class BuildServerConfigEmbedTests(unittest.TestCase):
 
 
     def test_flags_whitelist_entries_that_never_match(self):
-        """Stored as typed before shortcodes were converted, these quietly stop reactions counting."""
+        """Entries that are not a single emoji match no reaction, so they quietly stop reactions counting."""
         embed = commands.build_server_config_embed(
             FakeGuild(), server_config(custom_emoji_check_logic=True, whitelisted_emojis=["🔥", ":star: :skull:"]))
         value = field_named(embed, "whitelist · on").value

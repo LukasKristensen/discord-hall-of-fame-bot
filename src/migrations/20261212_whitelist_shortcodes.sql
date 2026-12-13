@@ -1,27 +1,25 @@
--- Migration: turn whitelist entries typed as shortcodes into the emoji itself (issue #111)
+-- Migration: rewrite whitelist entries stored as shortcodes to the emojis they name
 --
--- Reason: /whitelist_emoji used to store whatever it was given. An entry such as :fire: never matches
--- a reaction, which is compared as the emoji itself, and when a server's whitelist holds nothing
--- else, no reaction counts and nothing reaches its board. The command now converts shortcodes before
--- storing them; this repairs what is already stored.
+-- Reason: a reaction is compared as the emoji itself, so an entry such as :fire: stored as text never
+-- matches one, and when a server's whitelist holds nothing else, no reaction counts and nothing
+-- reaches its board. /whitelist_emoji converts shortcodes before storing them; this rewrites entries
+-- already stored as text.
 --
 -- What it changes: only entries made of nothing but shortcodes, such as ':fire:',
--- ':star: :fire: :skull:' or ':star:, :fire:'. Each becomes one entry per shortcode, converted to its emoji where the
--- table below knows it, and repeated emojis are kept once, in the order first stored. A shortcode the
--- table does not know, such as a custom emoji typed as :name: without its ID, stays as it was: it
--- cannot be converted here, and /get_server_config and /troubleshoot now point it out. Entries that
--- are already emojis, and whitelists with no shortcode entry, are not touched.
+-- ':star: :fire: :skull:' or ':star:, :fire:'. Each becomes one entry per shortcode, converted to its
+-- emoji where the table below knows it, and repeated emojis are kept once, in the order first stored.
+-- A shortcode the table does not know, such as a custom emoji typed as :name: without its ID, stays as
+-- it is: it cannot be converted here, and /get_server_config and /troubleshoot point it out. Entries
+-- that are emojis, and whitelists with no shortcode entry, are not touched.
 --
--- Idempotent: a converted entry is no longer a shortcode, and an unknown one converts to itself, so a
+-- Idempotent: a converted entry is not a shortcode, and an unknown one converts to itself, so a
 -- second run changes nothing.
 --
--- When: while the bot is stopped for the deploy, after the old version stops and before the new one
--- starts. The bot reads whitelists into memory at start, so the new version then starts with the
--- converted lists. Run after the new version is up, it needs a restart before the bot sees the change.
+-- When: while the bot is stopped. The bot reads whitelists into memory at start, so it starts with the
+-- converted lists; run while the bot is up, it needs a restart before the bot sees the change.
 --
--- The table is a copy of src/emoji_shortcodes.py as of this migration; tests/test_validation.py checks
--- it never disagrees with it. Emojis are written as Unicode escapes so the file does not depend on the
--- client's encoding.
+-- The table is a copy of src/emoji_shortcodes.py; tests/test_validation.py checks it never disagrees
+-- with it. Emojis are written as Unicode escapes so the file does not depend on the client's encoding.
 
 BEGIN;
 

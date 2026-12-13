@@ -3,7 +3,7 @@
 The whitelist is compared against ``str(reaction.emoji)`` on every reaction, so an entry that is not
 exactly how Discord writes an emoji never matches anything, and the server quietly stops counting.
 /whitelist_emoji therefore turns shortcodes such as :fire: into the emoji, splits several emojis typed
-at once, and refuses anything that is not an emoji (issue #111).
+at once, and refuses anything that is not an emoji.
 """
 
 import pathlib
@@ -56,7 +56,7 @@ class ParseEmojisTests(unittest.TestCase):
         self.assertEqual(["\u2764\ufe0f"], emojis(":heart:"))
 
     def test_splits_several_shortcodes_typed_at_once(self):
-        """What one server typed: stored as one entry, it never matched and nothing counted."""
+        """Stored as one entry, this text would match no reaction."""
         self.assertEqual(["⭐", "🔥", "💀"], emojis(":star: :fire: :skull:"))
 
     def test_splits_shortcodes_typed_without_spaces(self):
@@ -116,8 +116,8 @@ class ShortcodeTableTests(unittest.TestCase):
 
     def test_the_migration_converts_shortcodes_the_same_way(self):
         """
-        The migration converts rows already stored and cannot import Python, so it has a copy of the table
-        as it was then. Shortcodes added here later need no change to it, but it must never disagree.
+        The migration converts stored rows and cannot import Python, so it holds its own copy of the table.
+        The Python table may hold more shortcodes than the copy, but the two must never disagree.
         """
         sql = MIGRATION.read_text(encoding="utf-8")
         rows = re.findall(r"\('([^']+)', U&'([^']+)'\)", sql)
@@ -160,8 +160,8 @@ class FindInWhitelistTests(unittest.TestCase):
     def test_finds_an_entry_by_trimming_the_input(self):
         self.assertEqual("fire", validation.find_in_whitelist(["fire"], "  fire  "))
 
-    def test_removes_a_shortcode_stored_before_they_were_converted(self):
-        """Old entries were stored as typed, and typing them the same way still removes them."""
+    def test_removes_an_entry_that_is_not_an_emoji_by_typing_it_the_same_way(self):
+        """An entry that is not a single emoji is matched as typed, so typing it the same way removes it."""
         self.assertEqual(":fire:", validation.find_in_whitelist([":fire:"], ":fire:"))
         self.assertEqual(":star: :fire: :skull:",
                          validation.find_in_whitelist([":star: :fire: :skull:"], " :star: :fire: :skull: "))

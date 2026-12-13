@@ -284,7 +284,7 @@ def rule_findings(server_config, member_count: int | None) -> list[Finding]:
                                 messages.CHECK_EMPTY_WHITELIST.format(whitelist=command_refs.WHITELIST_EMOJI,
                                                                       logic=command_refs.CUSTOM_EMOJI_CHECK_LOGIC)))
     elif server_config.custom_emoji_check_logic:
-        # /whitelist_emoji used to store whatever it was given, such as :fire:, which no reaction matches
+        # An entry that is not a single emoji, such as :fire: stored as text, matches no reaction
         dead = validation.dead_whitelist_entries(server_config.whitelisted_emojis)
         entries = validation.listed(dead, quote=True)
         if dead and len(dead) == len(server_config.whitelisted_emojis):

@@ -1,8 +1,8 @@
 """src/migrations/20261212_whitelist_shortcodes.sql against a real PostgreSQL database.
 
-/whitelist_emoji used to store shortcodes such as :fire: as typed, and no reaction ever matched them
-(issue #111). The migration repairs what is stored. It is run by hand on production, so it has to
-change only those entries and be safe to run twice.
+A whitelist entry stored as shortcode text, such as :fire:, matches no reaction. The migration rewrites
+those entries to the emojis they name. It is run by hand on production, so it changes only those
+entries and is safe to run twice.
 
 They need HOF_TEST_DATABASE_URL, see tests/integration/database.py, and are skipped without it.
 """

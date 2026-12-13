@@ -360,7 +360,7 @@ class RuleFindingTests(unittest.TestCase):
             server_config(custom_emoji_check_logic=True, whitelisted_emojis=["😂"]), 50))
 
     def test_fails_when_no_whitelist_entry_can_match(self):
-        """What one server had: shortcodes stored as text, so no reaction counted at all (issue #111)."""
+        """Shortcodes stored as text match no reaction, so with nothing else listed no reaction counts."""
         config = server_config(custom_emoji_check_logic=True, whitelisted_emojis=[":fire:", ":star: :skull:"])
         [finding] = setup_check.rule_findings(config, 50)
 

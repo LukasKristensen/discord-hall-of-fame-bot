@@ -1,9 +1,9 @@
 """
 The shortcodes members most often type for a reaction, and the emoji Discord sends for each.
 
-/whitelist_emoji sometimes arrives as `:fire:` rather than 🔥, when the client did not turn the
-shortcode into the emoji before sending. A reaction is matched on the emoji itself, so the shortcode
-is turned into it before it is stored.
+/whitelist_emoji can arrive as `:fire:` rather than 🔥, when the client does not turn the shortcode
+into the emoji before sending. A reaction is matched on the emoji itself, so the shortcode is turned
+into it before it is stored.
 
 This is deliberately not every emoji. A shortcode missing from here is refused with a hint to pick the
 emoji from the picker, which always sends the emoji itself, so a gap costs one extra step and never a
@@ -13,8 +13,8 @@ would load on every start for one command.
 
 The names are Discord's own. Each value is written the way Discord reports that emoji on a reaction:
 the fully-qualified form, so the emojis Unicode shows as text by default carry U+FE0F.
-src/migrations/20261212_whitelist_shortcodes.sql has a copy of this table as it was then, and a test
-checks the two never disagree.
+src/migrations/20261212_whitelist_shortcodes.sql holds its own copy of this table, and a test checks
+the two never disagree.
 """
 
 SHORTCODES = {

@@ -129,8 +129,8 @@ def parse_emojis(raw: str, custom_emojis: dict[str, str] | None = None) -> list[
 def dead_whitelist_entries(whitelist) -> list[str]:
     """
     :param whitelist: A server's whitelist
-    :return: The entries that are not a single emoji, so no reaction ever matches them. Before
-             shortcodes were converted, /whitelist_emoji stored whatever it was given, such as :fire:
+    :return: The entries that are not a single emoji, such as :fire: stored as text, so no
+             reaction ever matches them
     """
     return [str(entry) for entry in (whitelist or []) if not is_single_emoji(str(entry))]
 
@@ -183,8 +183,8 @@ def find_in_whitelist(whitelist, raw: str, custom_emojis: dict[str, str] | None 
     :return: The entry exactly as stored, or None when it is not on the list
     """
     text = (raw or "").strip()
-    # Exact text first, so an entry stored before shortcodes were converted, such as :fire: or
-    # several emojis in one entry, can still be removed by typing it the same way
+    # Exact text first, so an entry that is not a single emoji, such as :fire: stored as text or several
+    # emojis in one entry, is removed by typing it the same way
     if text in whitelist:
         return text
 

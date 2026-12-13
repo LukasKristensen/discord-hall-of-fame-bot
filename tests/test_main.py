@@ -1018,7 +1018,7 @@ class WhitelistCommandTests(CommandTestCase):
         self.assertIn("1 in total", interaction.response.messages[0])
 
     async def test_stores_a_shortcode_as_its_emoji(self):
-        """A reaction is matched on the emoji itself, so :fire: stored as text never matched (issue #111)."""
+        """A reaction is matched on the emoji itself, so :fire: stored as text would never match."""
         interaction = FakeInteraction()
         await main.whitelist_emoji.callback(interaction, ":fire:")
 
@@ -1090,7 +1090,7 @@ class WhitelistCommandTests(CommandTestCase):
         self.assertIn("`@everyone`", reply)
 
     async def test_keeps_the_reply_within_discords_message_limit(self):
-        """The emojis are already stored by then, so a reply Discord refuses would look like a failure."""
+        """The emojis are stored before the reply, so a reply Discord refuses would look like a failure."""
         # The longest tags Discord makes: a 32 character name and a 21 digit ID
         tags = [f"<a:{'x' * 30}{index:02d}:{10**20 + index}>" for index in range(60)]
         typed = " ".join(tags) + " " + " ".join(f":unknown_{'y' * 20}_{index}:" for index in range(10))
@@ -1163,7 +1163,7 @@ class WhitelistCommandTests(CommandTestCase):
         self.assertEqual([(GUILD_ID, "whitelisted_emojis", ["🔥"])], self.writes)
         self.assertIn("1 left", interaction.response.messages[0])
 
-    async def test_removes_a_shortcode_stored_before_they_were_converted(self):
+    async def test_removes_an_entry_that_is_not_an_emoji_by_typing_it_the_same_way(self):
         self.stored_whitelist = [":star: :fire: :skull:", "🔥"]
         interaction = FakeInteraction()
         await main.unwhitelist_emoji.callback(interaction, ":star: :fire: :skull:")

@@ -1185,8 +1185,8 @@ def _whitelist_value(emojis) -> str:
         # An empty whitelist filters nothing out, see message_reactions.filter_whitelisted_reactions
         return f"Empty, so every emoji still counts. Add one with {command_refs.WHITELIST_EMOJI}"
 
-    # An entry stored before /whitelist_emoji converted shortcodes, such as :fire:, never matches a
-    # reaction, and when every entry is like that nothing reaches the board
+    # An entry that is not a single emoji, such as :fire: stored as text, never matches a reaction, and
+    # when every entry is like that nothing reaches the board
     dead = validation.dead_whitelist_entries(emojis)
     note = ""
     if dead:
