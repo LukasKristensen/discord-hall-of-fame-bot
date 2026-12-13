@@ -129,11 +129,11 @@ Change any of these all at once in the **Change settings** form, or one at a tim
 Every emoji counts until you tick **Only count whitelisted emojis** in the settings form, or turn it on
 with `/custom_emoji_check_logic`. The whitelist
 holds up to 100 emojis, and while it is empty every emoji still counts. Custom emojis are matched by ID, so
-renaming one does not matter.
+renaming one does not matter. Pick emojis from the emoji picker; several can be added at once.
 
 | Command | What it does |
 |:---|:---|
-| `/whitelist_emoji` / `/unwhitelist_emoji` | Add or remove one emoji. |
+| `/whitelist_emoji` / `/unwhitelist_emoji` | Add one or more emojis, or remove one. |
 | `/clear_whitelist` | Empty the whitelist. |
 
 ### For everyone

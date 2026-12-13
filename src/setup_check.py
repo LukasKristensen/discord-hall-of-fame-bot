@@ -13,6 +13,7 @@ from datetime import timezone
 
 import discord
 
+import validation
 from enums import calculation_method_type, command_refs
 from translations import messages
 
@@ -282,6 +283,16 @@ def rule_findings(server_config, member_count: int | None) -> list[Finding]:
         findings.append(Finding(INFO, messages.CHECK_EMPTY_WHITELIST_TITLE,
                                 messages.CHECK_EMPTY_WHITELIST.format(whitelist=command_refs.WHITELIST_EMOJI,
                                                                       logic=command_refs.CUSTOM_EMOJI_CHECK_LOGIC)))
+    elif server_config.custom_emoji_check_logic:
+        # An entry that is not a single emoji, such as :fire: stored as text, matches no reaction
+        dead = validation.dead_whitelist_entries(server_config.whitelisted_emojis)
+        entries = validation.listed(dead, quote=True)
+        if dead and len(dead) == len(server_config.whitelisted_emojis):
+            findings.append(Finding(FAIL, messages.CHECK_ALL_WHITELIST_DEAD_TITLE, messages.CHECK_ALL_WHITELIST_DEAD.format(
+                entries=entries, clear=command_refs.CLEAR_WHITELIST, add=command_refs.WHITELIST_EMOJI)))
+        elif dead:
+            findings.append(Finding(WARN, messages.CHECK_DEAD_WHITELIST_TITLE, messages.CHECK_DEAD_WHITELIST.format(
+                entries=entries, remove=command_refs.UNWHITELIST_EMOJI, add=command_refs.WHITELIST_EMOJI)))
     # Total reactions can pass the member count, as one member can add several emojis
     counts_people = server_config.reaction_count_calculation_method != calculation_method_type.TOTAL_REACTIONS
     # Without the author's own reaction, every member but the author is the most a message can get

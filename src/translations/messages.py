@@ -87,10 +87,21 @@ DEV_NOT_AUTHORIZED = "You are not authorized to use this command, only for devel
 WHITELIST_CLEARED = "✅ Whitelist cleared. Every emoji counts toward the threshold again until one is added with {command}."
 WHITELIST_ALREADY_EMPTY = "ℹ️ The whitelist is already empty."
 WHITELIST_ADDED = "✅ {emoji} added to the whitelist ({count} in total)."
+WHITELIST_ADDED_SEVERAL = "✅ Added to the whitelist: {emojis} ({count} in total)."
 WHITELIST_ALREADY_EXISTS = "ℹ️ {emoji} is already in the whitelist."
+WHITELIST_ALREADY_LISTED = "ℹ️ Already in the whitelist: {emojis}"
+WHITELIST_NOTHING_GIVEN = "No emoji was given."
+WHITELIST_FULL_SKIPPED = ("Not added, as the whitelist is full at {limit} emojis: {emojis}. "
+                          "Remove one with {command} first.")
+# Reactions are matched on the emoji itself, so anything else would never count
+WHITELIST_NOT_AN_EMOJI = ("❌ Not an emoji: {typed}. Pick the emoji from the emoji picker so Discord sends the emoji "
+                          "itself. Several can be added at once, such as 🔥 ⭐ 💀.")
+# A typed :name: arrives as text, which matches no reaction, unless it names a custom emoji of the server
+WHITELIST_UNKNOWN_SHORTCODE = "❌ Not an emoji the bot recognises: {typed}. Pick it from the emoji picker instead."
+WHITELIST_DEAD_ENTRIES = ("⚠️ Never matches a reaction, so it is not counted: {entries}. Remove it with {remove} and "
+                          "add the emoji again with {add}, picked from the emoji picker.")
 WHITELIST_REMOVED = "✅ {emoji} removed from the whitelist ({count} left)."
 WHITELIST_NOT_FOUND = "{emoji} is not in the whitelist. See the current list with {command}."
-WHITELIST_FULL = "The whitelist is full at {limit} emojis. Remove one with {command} before adding another."
 WHITELIST_EMPTY_NOTE = "\nThe whitelist is empty, so every emoji counts until one is added with {command}."
 FAILED_SETUP_HOF = ("Failed to setup Hall Of Fame for server {serverName}.\n"
                     "This may be due to missing permissions, try re-inviting the bot with the correct permissions.\n"
@@ -539,6 +550,14 @@ CHECK_WEB_PRESENCE = ("This server is Discoverable, so Discord can show its publ
 CHECK_EMPTY_WHITELIST_TITLE = "Every emoji counts for now"
 CHECK_EMPTY_WHITELIST = ("Only whitelisted emojis are meant to count, but the whitelist is empty, so every emoji counts "
                          "until one is added with {whitelist}. To count every emoji on purpose, turn off {logic}.")
+CHECK_DEAD_WHITELIST_TITLE = "Some whitelist entries never match"
+CHECK_DEAD_WHITELIST = ("These whitelist entries are not a single emoji, so no reaction ever matches them: {entries}\n"
+                        "Remove them with {remove} and add the emojis again with {add}, picked from the emoji picker.")
+CHECK_ALL_WHITELIST_DEAD_TITLE = "No reaction counts"
+CHECK_ALL_WHITELIST_DEAD = ("Only whitelisted emojis count, but no entry in the whitelist is a single emoji, so no "
+                            "reaction ever matches and nothing reaches the board: {entries}\n"
+                            "Clear the list with {clear} and add the emojis again with {add}, picked from the emoji "
+                            "picker.")
 CHECK_THRESHOLD_UNREACHABLE_TITLE = "No message can reach the threshold"
 CHECK_THRESHOLD_UNREACHABLE = ("A message needs {threshold} reactions, but the server has {members} members, so "
                                "none can reach it. Lower it with {command}.")

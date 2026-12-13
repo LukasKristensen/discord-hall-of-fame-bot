@@ -1195,14 +1195,25 @@ def _whitelist_value(emojis) -> str:
         # An empty whitelist filters nothing out, see message_reactions.filter_whitelisted_reactions
         return f"Empty, so every emoji still counts. Add one with {command_refs.WHITELIST_EMOJI}"
 
+    # An entry that is not a single emoji, such as :fire: stored as text, never matches a reaction, and
+    # when every entry is like that nothing reaches the board
+    dead = validation.dead_whitelist_entries(emojis)
+    note = ""
+    if dead:
+        note = "\n" + messages.WHITELIST_DEAD_ENTRIES.format(entries=validation.listed(dead, quote=True),
+                                                             remove=command_refs.UNWHITELIST_EMOJI,
+                                                             add=command_refs.WHITELIST_EMOJI)
+    emojis = [emoji for emoji in emojis if emoji not in dead]
+    limit = embed_field_value_limit - len(note)
+
     shown = []
     for index, emoji in enumerate(emojis):
         remaining = len(emojis) - index
         overflow = f" and {remaining} more"
-        if len(" ".join(shown + [emoji])) + len(overflow) > embed_field_value_limit:
-            return " ".join(shown) + overflow
+        if len(" ".join(shown + [emoji])) + len(overflow) > limit:
+            return " ".join(shown) + overflow + note
         shown.append(emoji)
-    return " ".join(shown)
+    return (" ".join(shown) + note).strip()
 
 
 def build_server_config_embed(guild, server_config) -> discord.Embed:

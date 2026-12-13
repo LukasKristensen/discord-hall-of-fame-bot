@@ -1,4 +1,5 @@
 import re
+from dataclasses import dataclass
 
 # The bounds a server's settings may take. Discord enforces them in the command picker, and they are
 # checked again here because a client is free to send anything
@@ -14,12 +15,153 @@ WHITELIST_MAX_SIZE = 100
 
 custom_emoji_pattern = re.compile(r"^<(a?):([A-Za-z0-9_]{2,32}):([0-9]{15,21})>$")
 
+# A whitelist entry is matched against str(reaction.emoji), so it has to be exactly one emoji written
+# the way Discord writes it: a custom emoji tag, or one standard emoji. The pieces below recognise one
+# standard emoji, flags, keycaps, skin tones and joined emojis such as ❤️‍🔥 included. They are generous
+# on purpose (a symbol that is not quite an emoji passes), since refusing a real emoji is worse than
+# letting through a symbol nobody reacts with
+_EMOJI_BASE = ("©®‼⁉™ℹ↔-↙↩↪⌚⌛⌨⏏"
+               "⏩-⏳⏸-⏺Ⓜ▪▫▶◀◻-◾☀-➿⤴⤵"
+               "⬅-⬇⬛⬜⭐⭕〰〽㊗㊙\U0001F000-\U0001FAFF")
+# Variation selectors, the keycap mark, skin tones and the tags of subdivision flags such as 🏴󠁧󠁢󠁳󠁣󠁴󠁿
+_EMOJI_MODIFIERS = "︎️⃣\U0001F3FB-\U0001F3FF\U000E0020-\U000E007F"
+_EMOJI_UNIT = (rf"(?:[\U0001F1E6-\U0001F1FF]{{2}}"  # a flag is a pair of regional indicators
+               rf"|[0-9#*]️?⃣"  # keycaps such as 1️⃣
+               rf"|[{_EMOJI_BASE}][{_EMOJI_MODIFIERS}]*)")
+_EMOJI = rf"{_EMOJI_UNIT}(?:‍{_EMOJI_UNIT})*"
+_CUSTOM_EMOJI_TAG = r"<a?:[A-Za-z0-9_]{2,32}:[0-9]{15,21}>"
+# Discord's own shortcodes, and the names of custom emojis, only use these
+_SHORTCODE = r":([A-Za-z0-9_+\-]{1,32}):"
+
+_emoji_pattern = re.compile(_EMOJI)
+_custom_emoji_tag_pattern = re.compile(_CUSTOM_EMOJI_TAG)
+_shortcode_pattern = re.compile(_SHORTCODE)
+_separator_pattern = re.compile(r"[\s,]+")
+
+# Why a piece of what a member typed was not added
+NOT_AN_EMOJI = "not_an_emoji"
+UNKNOWN_SHORTCODE = "unknown_shortcode"
+
+
+@dataclass
+class ParsedEmoji:
+    """One piece of what a member typed for /whitelist_emoji."""
+    # Exactly what they typed for it
+    typed: str
+    # The emoji to store, or None when it cannot be stored
+    emoji: str | None
+    # NOT_AN_EMOJI or UNKNOWN_SHORTCODE when emoji is None
+    problem: str | None = None
+
+
+def is_single_emoji(text: str) -> bool:
+    """
+    :return: True when the text is one standard emoji or one custom emoji tag, the only entries that
+             can ever match a reaction
+    """
+    text = text or ""
+    return (_custom_emoji_tag_pattern.fullmatch(text) is not None
+            or _emoji_pattern.fullmatch(text) is not None)
+
+
+def shortcode_to_emoji(name: str, custom_emojis: dict[str, str] | None = None) -> str | None:
+    """
+    :param name: A shortcode without its colons, such as pepe
+    :param custom_emojis: The server's own custom emojis, name to tag
+    :return: The tag of the server's custom emoji of that name, or None. A standard emoji's shortcode,
+             such as fire, is text the bot cannot turn into the emoji, so it is None too
+    """
+    return (custom_emojis or {}).get(name)
+
+
+def parse_emojis(raw: str, custom_emojis: dict[str, str] | None = None) -> list[ParsedEmoji]:
+    """
+    Split what a member typed for /whitelist_emoji into separate emojis, turning a custom emoji of the
+    server typed as :name: into its tag. Several emojis can be typed in one go, with or without spaces.
+    :param raw: The text from the command
+    :param custom_emojis: The server's own custom emojis, name to tag, so :name: finds them
+    :return: Each piece in the order typed, the ones that cannot be stored marked with why
+    """
+    text = raw or ""
+    parsed = []
+    position = 0
+    while position < len(text):
+        separator = _separator_pattern.match(text, position)
+        if separator is not None:
+            position = separator.end()
+            continue
+
+        custom = _custom_emoji_tag_pattern.match(text, position)
+        if custom is not None:
+            parsed.append(ParsedEmoji(custom.group(0), custom.group(0)))
+            position = custom.end()
+            continue
+
+        shortcode = _shortcode_pattern.match(text, position)
+        if shortcode is not None:
+            emoji = shortcode_to_emoji(shortcode.group(1), custom_emojis)
+            parsed.append(ParsedEmoji(shortcode.group(0), emoji, None if emoji else UNKNOWN_SHORTCODE))
+            position = shortcode.end()
+            continue
+
+        standard = _emoji_pattern.match(text, position)
+        if standard is not None:
+            parsed.append(ParsedEmoji(standard.group(0), standard.group(0)))
+            position = standard.end()
+            continue
+
+        # Anything else runs until the next separator or emoji. A shortcode does not end it, so a
+        # broken tag such as <:name:> is refused whole rather than read as :name:
+        end = position + 1
+        while end < len(text) and not (_separator_pattern.match(text, end)
+                                       or _custom_emoji_tag_pattern.match(text, end)
+                                       or _emoji_pattern.match(text, end)):
+            end += 1
+        parsed.append(ParsedEmoji(text[position:end], None, NOT_AN_EMOJI))
+        position = end
+    return parsed
+
+
+def guild_custom_emojis(guild) -> dict[str, str]:
+    """
+    :return: The server's own custom emojis, name to tag, so :name: finds them. They come from
+             Discord's cache, so this costs no API call
+    """
+    return {custom.name: str(custom) for custom in (getattr(guild, "emojis", None) or [])}
+
+
+def dead_whitelist_entries(whitelist) -> list[str]:
+    """
+    :param whitelist: A server's whitelist
+    :return: The entries that are not a single emoji, such as :fire: stored as text, so no
+             reaction ever matches them
+    """
+    return [str(entry) for entry in (whitelist or []) if not is_single_emoji(str(entry))]
+
+
+def listed(items, quote: bool = False, limit: int = 5) -> str:
+    """
+    Name a few things in a reply, keeping what a member typed short and unable to mention anyone
+    :param items: What to name, in order
+    :param quote: Show each as code, for text that is not an emoji, so Discord shows it as typed
+    :param limit: How many to name before "and N more"
+    """
+    items = list(items)
+    shown = []
+    for item in items[:limit]:
+        if quote:
+            item = item.replace("`", "'")
+            item = f"`{item[:40]}…`" if len(item) > 40 else f"`{item}`"
+        shown.append(item)
+    text = " ".join(shown)
+    if len(items) > limit:
+        text += f" and {len(items) - limit} more"
+    return text
+
 
 def normalize_emoji(raw: str) -> str | None:
     """
-    Trim what a member typed for /whitelist_emoji. Whatever they send is stored as-is; if it is not
-    how Discord itself writes that emoji it simply never matches a reaction, rather than being
-    refused up front.
+    Trim what a member typed
     :param raw: The text from the command
     :return: The trimmed text, or None when nothing was given
     """
@@ -36,16 +178,26 @@ def custom_emoji_id(emoji: str) -> str | None:
     return match.group(3) if match is not None else None
 
 
-def find_in_whitelist(whitelist, raw: str) -> str | None:
+def find_in_whitelist(whitelist, raw: str, custom_emojis: dict[str, str] | None = None) -> str | None:
     """
     Find the whitelist entry a member means, for taking it off the list
     :param whitelist: The server's whitelist
     :param raw: The text from the command
+    :param custom_emojis: The server's own custom emojis, name to tag, so :name: finds them
     :return: The entry exactly as stored, or None when it is not on the list
     """
     text = (raw or "").strip()
+    # Exact text first, so an entry that is not a single emoji, such as :fire: stored as text or several
+    # emojis in one entry, is removed by typing it the same way
     if text in whitelist:
         return text
+
+    # :name: means a custom emoji of this server
+    parsed = parse_emojis(text, custom_emojis)
+    if len(parsed) == 1 and parsed[0].emoji is not None:
+        text = parsed[0].emoji
+        if text in whitelist:
+            return text
 
     # A custom emoji keeps its ID when it is renamed, so a member can still remove it by pasting the
     # emoji's current tag even though the whitelist stored it under the old name

@@ -957,8 +957,3 @@ class StartupSetupFailureTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual({}, found)
         self.assertTrue(any("Failed to create the database context" in entry for entry in logged))
-
-
-
-if __name__ == "__main__":
-    unittest.main()
