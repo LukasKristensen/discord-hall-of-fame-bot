@@ -182,7 +182,7 @@ class MainTestCase(unittest.IsolatedAsyncioTestCase):
         self.original_cache = utils.recently_logged_messages
         utils.recently_logged_messages = ExpiringSet(ttl_seconds=600)
         self.addCleanup(self.restore_cache)
-        # Its window would otherwise carry from one test into the next
+        # A report of its own per test, so one test's window does not carry into the next
         self.patch(main, "connection_drops", main.concurrency.DropReport(utils.duplicate_log_window_seconds,
                                                                          main.report_connection_drops))
 
@@ -809,10 +809,7 @@ class ConnectionSlotTests(MainTestCase):
                     pass
 
     async def test_pages_once_per_window_with_how_many_gave_up(self):
-        """
-        On 8 December 2026 the page went out twice in 17 minutes, held back as a repeat, and nothing
-        said how many reactions were dropped in between
-        """
+        """One page per window, carrying how many waits gave up since the last page."""
         self.size_the_pool(0)
         self.patch(main, "connection_wait_timeout_seconds", 0.01)
         now = [1000.0]
@@ -838,7 +835,7 @@ class ConnectionSlotTests(MainTestCase):
         self.assertEqual([log_type.CRITICAL, log_type.CRITICAL], levels)
 
     async def test_the_count_is_sent_when_the_window_ends_without_another_drop(self):
-        """The end of an outage would otherwise wait for the next one to be reported."""
+        """A drop held back is still sent when its window ends."""
         self.size_the_pool(0)
         self.patch(main, "connection_wait_timeout_seconds", 0.01)
         self.patch(main, "connection_drops", main.concurrency.DropReport(0.05, main.report_connection_drops))
@@ -955,10 +952,7 @@ class ServerReactionShareTests(MainTestCase):
         await asyncio.gather(*slow)
 
     async def test_a_reaction_dropped_waiting_for_a_connection_is_paged_once_and_not_logged_blank(self):
-        """
-        The page already says it, and the second line read "Error in on_raw_reaction_add: " with nothing
-        after it, since a timeout has no text
-        """
+        """The page covers a reaction that gave up waiting, so no error line is logged for it."""
         self.patch(main, "connection_wait_timeout_seconds", 0.02)
         self.patch(main, "connection_slots", asyncio.Semaphore(0))
 
@@ -1502,10 +1496,7 @@ class CommandErrorHandlerTests(MainTestCase):
 
 
 class BlankErrorLineTests(MainTestCase):
-    """
-    A timeout has no text, so "Error in ...: {e}" logged nothing after the colon (8 December 2026,
-    about 40 such lines). Each of these names the error's type instead
-    """
+    """An error with no text, such as a timeout, is logged by its type."""
 
     @staticmethod
     async def time_out(*_args, **_kwargs):
@@ -1553,7 +1544,7 @@ class BlankErrorLineTests(MainTestCase):
         self.assertEqual([f"Error in /{interaction.command.name}: TimeoutError"], self.logged)
 
     def test_no_error_line_logs_the_bare_exception(self):
-        """Any "Error in" line added later goes through describe_error too."""
+        """Every "Error" log line in src passes its exception through describe_error."""
         import ast
         import pathlib
 

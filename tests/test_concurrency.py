@@ -158,10 +158,7 @@ class KeyedSlotsTests(unittest.IsolatedAsyncioTestCase):
 
 
 class DropReportTests(unittest.IsolatedAsyncioTestCase):
-    """
-    The log collapses repeats, so the page about dropped events went out twice in 17 minutes on
-    8 December 2026 and never said how many. This counts every drop and pages once per window.
-    """
+    """Every drop is counted, and the count is reported at most once per window."""
 
     def setUp(self):
         self.now = 1000.0

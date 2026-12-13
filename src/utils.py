@@ -1112,7 +1112,7 @@ def delete_database_context(server_id: int, connection, commit: bool = True):
 def describe_error(error: BaseException) -> str:
     """
     What an error says, for a log line. Some errors, asyncio.TimeoutError among them, have no text at
-    all and left lines reading "Error in on_raw_reaction_add: " with nothing after them
+    all, and a line ending in "Error in on_raw_reaction_add: " says nothing about what went wrong
     :param error: The exception that was caught
     :return: Its text, or its type's name when it has none
     """

@@ -311,9 +311,8 @@ async def report_connection_drops(count: int):
                              f"reactions, commands or other tasks were not handled", log_level=log_type.CRITICAL)
 
 
-# Every caller that gives up is counted, while the page goes out at most once per window like any
-# repeated log line. Before, the page was held back as a repeat and nothing said how many were dropped
-# (8 December 2026: two pages in 17 minutes)
+# Every caller that gives up is counted, and the page goes out at most once per window with that count,
+# so a burst of waits that give up is one page that says how many gave up
 connection_drops = concurrency.DropReport(utils.duplicate_log_window_seconds, report_connection_drops)
 
 @asynccontextmanager
@@ -546,7 +545,7 @@ async def handle_raw_reaction(payload: discord.RawReactionActionEvent, event_nam
                                      f"this server's other reactions and was dropped",
                                 payload.guild_id, log_level=log_type.ERROR, validate_for_duplicates=True)
         except concurrency.ConnectionWaitTimeout:
-            # get_db_connection has counted it and pages with the count, and this line had no text
+            # get_db_connection counts it and pages with the count, so it is not logged a second time
             pass
         except Exception as e:
             await utils.logging(bot, f"Error in {event_name}: {utils.describe_error(e)}", payload.guild_id,
@@ -1997,7 +1996,7 @@ if __name__ == "__main__":
         connection_slots = asyncio.Semaphore(database_pool_size)
         message_locks = concurrency.KeyedLocks()
         server_reaction_slots = concurrency.KeyedSlots(reaction_connections_per_server)
-        # Its pending report is a task on the old loop, which would never run
+        # A held report is a task on the run's own event loop, and does not run on the next one
         connection_drops = concurrency.DropReport(utils.duplicate_log_window_seconds, report_connection_drops)
         try:
             bot.run(TOKEN)

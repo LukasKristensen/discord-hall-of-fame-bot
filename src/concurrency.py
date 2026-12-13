@@ -49,7 +49,7 @@ class ConnectionWaitTimeout(asyncio.TimeoutError):
     """
     Raised when a caller waited too long for a database connection. Its own type, so a handler can
     tell it apart from a timeout inside its own work, and skip logging what the wait has already
-    reported. Still an asyncio.TimeoutError, so callers that catch one keep working
+    reported. It is also an asyncio.TimeoutError, so a caller that catches one catches this too
     """
 
 
@@ -58,9 +58,10 @@ class DropReport:
     Counts events dropped for one reason and reports how many at most once per window.
 
     The log collapses repeats of the same line, so a line carrying a count would be logged on every
-    drop, and a line without one says nothing about how many there were. This sends the first drop
+    drop, and a line without one says nothing about how many there are. This sends the first drop
     at once, then holds later ones until the window has passed and sends them as a single count.
-    A drop held back is still sent when its window ends, so the end of an outage is not lost.
+    A drop held back is still sent when its window ends, so the last drops of a burst are reported
+    without waiting for another drop.
     """
 
     def __init__(self, window_seconds: float, report, clock=time.monotonic):
@@ -97,7 +98,7 @@ class DropReport:
             self._flush_task = None
             await self._send()
         elif self._flush_task is None or self._flush_task.done():
-            # A task that is done without having run to the end belonged to a loop that has stopped
+            # A task that is done without having run to the end belongs to an event loop that has stopped
             delay = self._last_reported + self.window_seconds - now
             self._flush_task = asyncio.create_task(self._flush_later(delay))
 
