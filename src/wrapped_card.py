@@ -112,6 +112,8 @@ class Summary:
     loyal_fans: int = 0
     # The member both most fond of the member and most liked by them: their ID, reactions in, reactions out
     co_star: tuple[int, int, int] | None = None
+    # How much of each ranked number the member has, by the keys of user_ranks
+    rank_values: dict = field(default_factory=dict)
 
     @property
     def top_fan(self):
@@ -167,6 +169,9 @@ def build_summary(row: dict, totals: dict) -> Summary:
         best_post_reactions=row.get("most_reacted_post_reaction_count") or 0,
         loyal_fans=sum(1 for count in fans.values() if count >= LOYAL_VISITS),
         co_star=(int(co_star), fans[co_star], fan_of[co_star]) if co_star is not None else None,
+        rank_values={"hallOfFameMessagePosts": row.get("hof_message_posts") or 0,
+                     "usersFans": sum(fans.values()), "fanOfUsers": sum(fan_of.values()),
+                     "mostUsedEmojis": sum(emojis.values()), "mostUsedChannels": len(channels)},
     )
 
 
@@ -320,13 +325,16 @@ def rank_line(rank: int, label: str, members: int, worldwide: tuple[int, int] | 
 
 
 def rank_lines(summary: Summary, walk: Walk) -> list[str]:
-    """The fame rate's rank, then every rank the member holds, one line each"""
+    """
+    The fame rate's rank, then every rank the member holds, one line each. Every member of the server's Wrapped is
+    ranked in every number, so a number the member has none of is left out rather than ranked at the bottom
+    """
     lines = []
     if walk.fame_place:
         place, ranked = walk.fame_place
         lines.append(rank_line(place, messages.WRAPPED_RANK_FAME, ranked, walk.global_places.get(FAME_RATE)))
     for key, label in messages.WRAPPED_RANK_LABELS.items():
-        if summary.ranks.get(key):
+        if summary.ranks.get(key) and summary.rank_values.get(key, 1):
             lines.append(rank_line(summary.ranks[key], label, summary.members, walk.global_places.get(key)))
     return lines
 
