@@ -94,6 +94,115 @@ class GetAllHofWrappedForGuildTests(unittest.TestCase):
         self.assertEqual([(200, 2025)], connection.parameters)
 
 
+class WalkComparisonTests(unittest.TestCase):
+    """What the Walk of Fame card compares a member with: the board's total and the member just ahead."""
+
+    def test_counts_every_post_in_the_years_wrapped(self):
+        connection = FakeConnection(row=(412,))
+
+        self.assertEqual(412, hof_wrapped_repo.count_wrapped_posts(connection, 200, 2026))
+        self.assertEqual([(200, 2026)], connection.parameters)
+
+    def test_the_board_leaves_out_members_who_asked_not_to_be_featured(self):
+        connection = FakeConnection(row=(0,))
+        hof_wrapped_repo.count_wrapped_posts(connection, 200, 2026)
+
+        self.assertIn("opted_out_member", connection.queries[0])
+
+    def test_names_the_member_ranked_just_ahead(self):
+        """By stored rank, so a member level on posts is still the next rung up"""
+        connection = FakeConnection(row=(55, 9, 1))
+
+        self.assertEqual((55, 9, 1), hof_wrapped_repo.find_member_ahead(connection, 200, 2026, 2))
+        self.assertEqual([(200, 2026, 2)], connection.parameters)
+        query = " ".join(connection.queries[0].split())
+        self.assertIn("WHERE rank < %s ORDER BY rank DESC LIMIT 1", query)
+
+    def test_names_the_member_ranked_just_behind_with_a_post(self):
+        connection = FakeConnection(row=(56, 4, 3))
+
+        self.assertEqual((56, 4, 3), hof_wrapped_repo.find_member_behind(connection, 200, 2026, 2))
+        self.assertEqual([(200, 2026, 2)], connection.parameters)
+        query = " ".join(connection.queries[0].split())
+        self.assertIn("hof_message_posts > 0", query)
+        self.assertIn("WHERE rank > %s ORDER BY rank ASC LIMIT 1", query)
+
+    def test_reads_only_ranks_stored_as_an_object(self):
+        """Anything else is passed over rather than failing the cast for the whole card"""
+        connection = FakeConnection(row=None)
+        hof_wrapped_repo.find_member_ahead(connection, 200, 2026, 2)
+
+        self.assertIn("CASE WHEN user_ranks LIKE '{%%'", connection.queries[0])
+
+    def test_nobody_is_ahead_of_the_top_member_or_behind_the_last(self):
+        self.assertIsNone(hof_wrapped_repo.find_member_ahead(FakeConnection(row=None), 200, 2026, 40))
+        self.assertIsNone(hof_wrapped_repo.find_member_behind(FakeConnection(row=None), 200, 2026, 1))
+
+    def test_never_names_a_member_who_asked_not_to_be_featured(self):
+        for find in (hof_wrapped_repo.find_member_ahead, hof_wrapped_repo.find_member_behind):
+            with self.subTest(find=find.__name__):
+                connection = FakeConnection(row=None)
+                find(connection, 200, 2026, 6)
+
+                self.assertIn("NOT EXISTS (SELECT 1 FROM opted_out_member", connection.queries[0])
+
+
+class GlobalWrappedTotalsTests(unittest.TestCase):
+    """Everyone's Wrapped numbers across servers, for a member's top percentages on Hall of Fame."""
+
+    def test_returns_each_members_numbers_alone(self):
+        connection = FakeConnection(rows=[(1, 2, 3, 4, 5, 1, 100), (9, 0, 0, 0, 1, 0, 0)])
+
+        self.assertEqual([(1, 2, 3, 4, 5, 1, 100), (9, 0, 0, 0, 1, 0, 0)],
+                         hof_wrapped_repo.get_global_wrapped_totals(connection, 2026))
+        query = " ".join(connection.queries[0].split())
+        self.assertTrue(query.endswith("GROUP BY counted.user_id"))
+        self.assertNotIn("SELECT counted.user_id", query, "never who the numbers belong to")
+        self.assertEqual([{"year": 2026, "min_members": hof_wrapped_repo.GLOBAL_MIN_SERVER_MEMBERS}],
+                         connection.parameters)
+
+    def test_reads_one_member_by_field(self):
+        connection = FakeConnection(row=(7, 20, 3, 3, 2, 7, 700))
+
+        self.assertEqual(dict(zip(hof_wrapped_repo.GLOBAL_FIELDS, (7, 20, 3, 3, 2, 7, 700))),
+                         hof_wrapped_repo.get_member_global_wrapped(connection, 77, 2026))
+        self.assertIn("AND hof_wrapped.user_id = %(user_id)s", connection.queries[0])
+
+    def test_one_member_with_nothing_that_counts_is_all_zero(self):
+        connection = FakeConnection(row=(0, 0, 0, 0, 0, 0, None))
+
+        self.assertEqual(dict.fromkeys(hof_wrapped_repo.GLOBAL_FIELDS, 0),
+                         hof_wrapped_repo.get_member_global_wrapped(connection, 77, 2026))
+
+    def test_counts_every_ranked_number_and_the_fame_rate(self):
+        self.assertEqual(["hallOfFameMessagePosts", "usersFans", "fanOfUsers", "mostUsedEmojis", "mostUsedChannels",
+                          "famePosts", "messagesSent"], list(hof_wrapped_repo.GLOBAL_FIELDS))
+
+    def test_leaves_out_who_and_what_should_not_count(self):
+        """Servers left out of totals across servers, small servers, opted-out members and hidden totals"""
+        for read in (lambda connection: hof_wrapped_repo.get_global_wrapped_totals(connection, 2026),
+                     lambda connection: hof_wrapped_repo.get_member_global_wrapped(connection, 77, 2026)):
+            connection = FakeConnection(row=None, rows=[])
+            read(connection)
+            query = " ".join(connection.queries[0].split())
+
+            self.assertIn("COALESCE(server_configs.count_in_global_profiles, TRUE)", query)
+            self.assertIn("HAVING COUNT(*) >= %(min_members)s", query)
+            self.assertIn("NOT EXISTS (SELECT 1 FROM opted_out_member", query)
+            self.assertIn("NOT EXISTS (SELECT 1 FROM hidden_global_profile", query)
+
+
+class GuildFameRatesTests(unittest.TestCase):
+    def test_reads_counted_members_with_a_post_leaving_out_opted_out_members(self):
+        connection = FakeConnection(rows=[(6, 1200), (1, 10)])
+
+        self.assertEqual([(6, 1200), (1, 10)], hof_wrapped_repo.get_guild_fame_rates(connection, 200, 2026))
+        query = " ".join(connection.queries[0].split())
+        self.assertIn("messages_sent IS NOT NULL AND hof_message_posts > 0", query)
+        self.assertIn("NOT EXISTS (SELECT 1 FROM opted_out_member", query)
+        self.assertEqual([(200, 2026)], connection.parameters)
+
+
 class CheckIfGuildWrappedDataExistsTests(unittest.TestCase):
     def test_confirms_a_year_that_has_been_generated(self):
         connection = FakeConnection(row=(1,))
@@ -108,6 +217,20 @@ class CheckIfGuildWrappedDataExistsTests(unittest.TestCase):
         hof_wrapped_repo.check_if_guild_wrapped_data_exists(connection, 200, 2025)
 
         self.assertEqual([(200, 2025)], connection.parameters)
+
+    def test_needs_a_member_with_a_post(self):
+        """Rows of members who only reacted would otherwise make a year without posts look generated"""
+        connection = FakeConnection(row=None)
+        hof_wrapped_repo.check_if_guild_wrapped_data_exists(connection, 200, 2025)
+
+        self.assertIn("hof_message_posts > 0", connection.queries[0])
+
+    def test_leaves_out_members_who_asked_not_to_be_featured(self):
+        """The server's Wrapped leaves them out, so a server with only them would show an empty recap"""
+        connection = FakeConnection(row=None)
+        hof_wrapped_repo.check_if_guild_wrapped_data_exists(connection, 200, 2025)
+
+        self.assertIn("NOT EXISTS (SELECT 1 FROM opted_out_member", connection.queries[0])
 
 
 class InsertHofWrappedTests(unittest.TestCase):

@@ -254,6 +254,10 @@ def on_off(value: bool) -> str:
     return "On" if value else "Off"
 
 
+# Settings that change whose numbers count in everyone's totals across servers
+GLOBAL_TOTALS_SETTINGS = {"count_in_global_profiles"}
+
+
 async def update_setting(interaction: discord.Interaction, parameter: str, value, label: str,
                          shown_value: str = None, note: str = "", extras: dict = None) -> bool:
     """
@@ -287,6 +291,8 @@ async def update_setting(interaction: discord.Interaction, parameter: str, value
     async with get_db_connection(connection_pool) as connection:
         server_config_repo.update_server_config_param(interaction.guild_id, parameter, value, connection)
     setattr(server_class, parameter, value)
+    if parameter in GLOBAL_TOTALS_SETTINGS:
+        wrapped_card.forget_global_totals()
 
     content = messages.SETTING_CHANGED.format(label=label, value=shown_value)
     if note:
@@ -687,6 +693,8 @@ async def on_guild_remove(server):
         guild_lifecycle_event_repo.insert_guild_lifecycle_event(
             connection, server.id, "LEAVE", datetime.now(timezone.utc), commit=False
         )
+    # Once committed, so no card keeps totals read before the server's Wrapped were deleted
+    wrapped_card.forget_global_totals()
     if server.id in server_classes:
         del server_classes[server.id]
     await post_api_bot_stats()
@@ -1119,6 +1127,8 @@ async def save_settings(interaction: discord.Interaction, chosen: dict, errors: 
     # Only once it is stored, so a failed write does not leave reactions on settings the database does not hold
     for name, value in changes.items():
         setattr(server_class, name, value)
+    if GLOBAL_TOTALS_SETTINGS & changes.keys():
+        wrapped_card.forget_global_totals()
 
     lines = [messages.SETTINGS_SAVED]
     for name, value in changes.items():
@@ -1483,6 +1493,7 @@ async def delete_member_data(user_id: int) -> int:
             hof_wrapped_repo.delete_hof_wrapped_for_user(connection, user_id, commit=False)
             global_profile_repo.delete_for_user(connection, user_id, commit=False)
             opt_out_repo.set_opted_out(connection, user_id, False, commit=False)
+    wrapped_card.forget_global_totals()
     return detached
 
 
@@ -1498,6 +1509,7 @@ async def stop_featuring_member(user_id: int):
         with utils.statement_timeout(connection, data_command_statement_timeout_ms):
             opt_out_repo.set_opted_out(connection, user_id, True, commit=False)
             hof_wrapped_repo.remove_from_fan_lists(connection, user_id, commit=False)
+    wrapped_card.forget_global_totals()
 
 
 @tree.command(name="my_data", description="See, download or delete what Hall of Fame stores about you")
@@ -1616,6 +1628,7 @@ async def my_data(interaction: discord.Interaction):
             if stored:
                 async with get_db_connection(connection_pool) as connection:
                     global_profile_repo.set_hidden(connection, user_id, hide)
+                wrapped_card.forget_global_totals()
             # Read again rather than patched, so a /my_data opened before the member deleted their data or
             # opted out shows what is stored now
             view.summary = await read_my_data_summary(user_id)
@@ -1679,6 +1692,7 @@ async def my_data(interaction: discord.Interaction):
             else:
                 async with get_db_connection(connection_pool) as connection:
                     opt_out_repo.set_opted_out(connection, user_id, False)
+                wrapped_card.forget_global_totals()
         except Exception as e:
             await button_interaction.edit_original_response(content=messages.COMMAND_FAILED, view=None)
             await utils.logging(bot, f"Error changing whether a member is featured: {e}", interaction.guild_id,

@@ -260,6 +260,32 @@ class GuildScopedReadTests(unittest.TestCase):
 
         self.assertEqual([200], [message["guild_id"] for message in found])
 
+    def test_a_members_posts_say_when_they_reached_the_board(self):
+        """The Walk of Fame card shows how long a member's posts took to be featured"""
+        featured = datetime.datetime(2026, 3, 1, 12, 47)
+        connection = FakeConnection(rows=[(4242, 100, 12, featured)])
+
+        self.assertEqual([{"message_id": 4242, "channel_id": 100, "reaction_count": 12, "featured_at": featured}],
+                         hall_of_fame_message_repo.get_member_posts(connection, 200, 77))
+        self.assertEqual([(200, 77)], connection.parameters)
+
+    def test_reads_a_wrapped_years_posts_from_its_first_day_on(self):
+        """Wrapped fetched every post the server ever had from Discord, only to drop the earlier years'."""
+        connection = FakeConnection(rows=[MESSAGE_ROW], description=MESSAGE_COLUMNS)
+        found = hall_of_fame_message_repo.get_hall_of_fame_messages_for_guild_since_year(connection, 200, 2026)
+
+        self.assertEqual([4242], [message["message_id"] for message in found])
+        self.assertIn("guild_id = %s AND created_at >= %s", " ".join(connection.queries[0].split()))
+        # Naive, since created_at holds UTC wall time without a time zone
+        self.assertEqual([(200, datetime.datetime(2026, 1, 1))], connection.parameters)
+
+    def test_a_wrapped_years_posts_have_no_end_date(self):
+        """A message sent on 31 December can be featured on 1 January, and still belongs to the year it was sent."""
+        connection = FakeConnection(rows=[], description=MESSAGE_COLUMNS)
+        hall_of_fame_message_repo.get_hall_of_fame_messages_for_guild_since_year(connection, 200, 2026)
+
+        self.assertNotIn("created_at <", connection.queries[0])
+
 
 class MonthlyMessageCountTests(unittest.TestCase):
     def test_maps_the_count_of_every_guild(self):

@@ -306,7 +306,8 @@ class WrappedTests(JourneyTestCase):
         own = self.command(AUTHOR)
         await main.hof_wrapped_command.callback(own)
         self.assertFalse(own.last.ephemeral, "the card is posted for the channel")
-        self.assertIn(messages.WRAPPED_PLAQUE_STATS.format(posts=1, received=3, given=0, channels=1).split(" · ")[0],
+        # Fan lists name only members with a Wrapped of their own, so of the three fans only the one featured
+        self.assertIn(messages.WRAPPED_BAR_LINE.format(bar=wrapped_card.bar(1, 1), count="1", member=f"<@{FANS[0].id}>"),
                       self.view_text(own.last.view))
 
         fan = self.command(FANS[4])

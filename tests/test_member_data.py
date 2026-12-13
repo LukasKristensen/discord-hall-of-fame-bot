@@ -635,6 +635,13 @@ class CountInGlobalProfilesCommandTests(CommandTestCase):
 
         self.assertEqual([], self.writes)
 
+    async def test_forgets_everyones_kept_wrapped_totals(self):
+        forgotten = []
+        self.patch(main.wrapped_card, "forget_global_totals", lambda: forgotten.append(True))
+        await main.count_in_global_profiles.callback(FakeInteraction(), False)
+
+        self.assertEqual([True], forgotten)
+
 
 # When the member made a choice, shown on /my_data as a Discord timestamp
 CHOSEN = datetime.datetime(2026, 10, 21, 12, 0, tzinfo=datetime.timezone.utc)
@@ -1317,6 +1324,38 @@ class HiddenChoiceAfterStoppingTests(MyDataPanelTestCase):
         self.assertEqual(set(), self.hidden)
 
 
+class KeptWrappedTotalsTests(MyDataPanelTestCase):
+    """
+    Everyone's Wrapped totals across servers are kept for an hour. A member's choice about being counted forgets
+    them at once, so nobody is counted in them for the rest of the hour who asked not to be
+    """
+
+    def setUp(self):
+        super().setUp()
+        self.forgotten = []
+        self.patch(main.wrapped_card, "forget_global_totals", lambda: self.forgotten.append(True))
+        self.patch(hof_wrapped_repo, "remove_from_fan_lists", lambda *_args, **_kw: None)
+
+    async def test_hiding_totals(self):
+        _interaction, view = await self.open_panel()
+        await self.press(view.totals_button)
+
+        self.assertEqual([True], self.forgotten)
+
+    async def test_stopping_featuring_and_being_featured_again(self):
+        await main.stop_featuring_member(77)
+        self.assertEqual([True], self.forgotten)
+
+        _interaction, view = await self.open_panel()
+        await self.press(view.featuring_button)
+        self.assertEqual([True, True], self.forgotten)
+
+    async def test_deleting_data(self):
+        await main.delete_member_data(77)
+
+        self.assertEqual([True], self.forgotten)
+
+
 class StopFeaturingTests(MyDataPanelTestCase):
     """Stop featuring me: a setting of its own on /my_data, which concerns new messages only."""
 
@@ -1490,7 +1529,7 @@ class WrappedWithoutTheAuthorTests(unittest.IsolatedAsyncioTestCase):
         fetched = []
         guild = types.SimpleNamespace(id=200, get_channel=lambda channel_id: fetched.append(channel_id))
         with unittest.mock.patch.object(hof_wrapped.hall_of_fame_message_repo,
-                                        "get_all_hall_of_fame_messages_for_guild", lambda *_args: rows):
+                                        "get_hall_of_fame_messages_for_guild_since_year", lambda *_args: rows):
             await hof_wrapped.process_hof_messages_from_db(guild, FakeConnection())
 
         self.assertEqual([], fetched)

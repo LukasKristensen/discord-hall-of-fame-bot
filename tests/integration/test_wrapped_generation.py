@@ -10,6 +10,7 @@ They need HOF_TEST_DATABASE_URL, see tests/integration/database.py, and are skip
 import datetime
 import json
 import threading
+import time
 import types
 import unittest
 from unittest import mock
@@ -102,6 +103,84 @@ class WrappedGenerationTests(WrappedTestCase):
         self.assertEqual({str(BOB.id): 2}, self.wrapped(FIRST, ALICE.id)["users_fans"])
         self.assertEqual({str(BOB.id): 1}, self.wrapped(FIRST, ALICE.id)["fan_of_users"])
         self.assertEqual({str(ALICE.id): 1}, self.wrapped(FIRST, BOB.id)["users_fans"])
+
+    async def test_counts_each_reaction_given_once(self):
+        """Bob gave one emoji on each of Alice's two posts. It counted four, one more per post."""
+        await self.generate(FIRST)
+
+        self.assertEqual(2, self.wrapped(FIRST, BOB.id)["reaction_count"])
+        self.assertEqual(1, self.wrapped(FIRST, ALICE.id)["reaction_count"])
+
+    async def test_says_how_many_of_the_years_posts_it_counted(self):
+        """The script posts a server's Wrapped only when this is above 0."""
+        with mock.patch("builtins.print"):
+            self.assertEqual(3, await hof_wrapped.main(FIRST, self.bot, 3, self.connection))
+
+    async def test_a_server_with_posts_only_from_earlier_years_counts_none(self):
+        """It was posted a server Wrapped in December, because it had posts at all."""
+        self.feature(self.second_channel, 11, DAVE, {"🔥": [ALICE.id]}, created_at=YEAR_BEFORE)
+        self.execute("DELETE FROM hall_of_fame_message WHERE message_id = 10")
+
+        with mock.patch("builtins.print"):
+            self.assertEqual(0, await hof_wrapped.main(SECOND, self.bot, 3, self.connection))
+
+    async def test_a_year_without_posts_saves_no_wrapped(self):
+        """Every member ever featured was saved without a post, so /server_hof_wrapped found a Wrapped for it."""
+        self.feature(self.second_channel, 11, DAVE, {"🔥": [ALICE.id]}, created_at=YEAR_BEFORE)
+        self.execute("DELETE FROM hall_of_fame_message WHERE message_id = 10")
+
+        await self.generate(SECOND)
+
+        self.assertEqual([], self.rows("SELECT user_id FROM hof_wrapped WHERE guild_id = %s", (SECOND,)))
+        self.assertFalse(hof_wrapped_repo.check_if_guild_wrapped_data_exists(self.connection, SECOND,
+                                                                             version.WRAPPED_YEAR))
+
+    async def test_a_server_whose_posts_could_not_be_read_is_tried_again(self):
+        """An outage looked like an empty year, and the server was marked done and never made."""
+        async def outage(_message_id):
+            raise ConnectionError("Discord could not be reached")
+
+        with mock.patch.object(self.second_channel, "fetch_message", outage), \
+                self.assertRaises(hof_wrapped.WrappedIncomplete):
+            await self.generate(SECOND)
+
+        self.assertEqual([], self.rows("SELECT user_id FROM hof_wrapped WHERE guild_id = %s", (SECOND,)))
+
+    async def test_one_post_that_could_not_be_read_saves_nothing(self):
+        """Alice would have been saved with one post of two, and Bob as the fan of one."""
+        fetch = self.first_channel.fetch_message
+
+        async def one_fails(message_id):
+            if message_id == 2:
+                raise ConnectionError("Discord could not be reached")
+            return await fetch(message_id)
+
+        with mock.patch.object(self.first_channel, "fetch_message", one_fails), \
+                self.assertRaises(hof_wrapped.WrappedIncomplete):
+            await self.generate(FIRST)
+
+        self.assertEqual([], self.rows("SELECT user_id FROM hof_wrapped WHERE guild_id = %s", (FIRST,)))
+
+    async def test_a_server_whose_posts_were_deleted_is_done(self):
+        """A later run would not find them either, so it is an empty year."""
+        del self.second_channel.messages[10]
+
+        with mock.patch("builtins.print"):
+            self.assertEqual(0, await hof_wrapped.main(SECOND, self.bot, 3, self.connection))
+
+    async def test_the_earlier_years_posts_are_not_fetched(self):
+        """Each would be fetched from Discord only to be dropped for its year."""
+        fetched = []
+        fetch = self.first_channel.fetch_message
+
+        async def record(message_id):
+            fetched.append(message_id)
+            return await fetch(message_id)
+
+        with mock.patch.object(self.first_channel, "fetch_message", record):
+            await self.generate(FIRST)
+
+        self.assertEqual([1, 2, 3], sorted(fetched))
 
     async def test_records_the_channels_posts_came_from(self):
         await self.generate(FIRST)
@@ -400,6 +479,39 @@ class WrappedRacesTests(WrappedTestCase):
         self.assertIsNone(self.wrapped(FIRST, BOB.id))
         self.assertNotIn(str(BOB.id), self.wrapped(FIRST, ALICE.id)["users_fans"])
 
+    async def main_with(self, guild_id, after_reading) -> int:
+        read_posts = hof_wrapped.process_hof_messages_from_db
+
+        async def read_then(guild, connection):
+            result = await read_posts(guild, connection)
+            after_reading()
+            return result
+
+        with mock.patch.object(hof_wrapped, "process_hof_messages_from_db", read_then), \
+                mock.patch("builtins.print"):
+            return await hof_wrapped.main(guild_id, self.bot, 3, self.connection)
+
+    async def test_says_only_the_posts_saved_after_a_member_opts_out(self):
+        """Alice's two posts were counted when read, so the server's Wrapped was announced with three."""
+        posts = await self.main_with(FIRST, lambda: opt_out_repo.set_opted_out(self.connection, ALICE.id, True))
+
+        self.assertEqual(1, posts)
+
+    async def test_a_server_whose_only_poster_opts_out_is_not_announced(self):
+        posts = await self.main_with(SECOND, lambda: opt_out_repo.set_opted_out(self.connection, DAVE.id, True))
+
+        self.assertEqual(0, posts)
+        self.assertEqual([], self.rows("SELECT user_id FROM hof_wrapped WHERE guild_id = %s", (SECOND,)))
+
+    async def test_a_server_whose_only_poster_opts_out_afterwards_has_no_wrapped_to_show(self):
+        """Dave's row is kept, but /server_hof_wrapped leaves him out, so it showed an empty recap."""
+        await self.generate(SECOND)
+        opt_out_repo.set_opted_out(self.connection, DAVE.id, True)
+
+        self.assertIsNotNone(self.wrapped(SECOND, DAVE.id))
+        self.assertFalse(hof_wrapped_repo.check_if_guild_wrapped_data_exists(self.connection, SECOND,
+                                                                             version.WRAPPED_YEAR))
+
 
 @skip_without_database
 class FanListsLockTests(DatabaseTestCase):
@@ -453,6 +565,158 @@ class FanListsLockTests(DatabaseTestCase):
         self.connection.commit()
 
         self.assertEqual({}, self.fan_list())
+
+@skip_without_database
+class LadderNeighbourTests(DatabaseTestCase):
+    """The card's ranks ladder picks the members ranked next to the member, as Wrapped stored the ranks."""
+
+    def save(self, user_id, posts, rank, user_ranks=None):
+        hof_wrapped_repo.insert_hof_wrapped(
+            self.connection, guild_id=FIRST, user_id=user_id, year=version.WRAPPED_YEAR, reaction_count=0,
+            hof_message_posts=posts, most_used_channels="{}", most_used_emojis="{}",
+            most_reacted_post_message_id=None, most_reacted_post_channel_id=None,
+            most_reacted_post_reaction_count=0, fan_of_users="{}", users_fans="{}",
+            user_ranks=user_ranks or json.dumps({"hallOfFameMessagePosts": rank, "usersFans": 1}))
+
+    def neighbours(self, rank):
+        return (hof_wrapped_repo.find_member_ahead(self.connection, FIRST, version.WRAPPED_YEAR, rank),
+                hof_wrapped_repo.find_member_behind(self.connection, FIRST, version.WRAPPED_YEAR, rank))
+
+    def test_a_member_level_on_posts_is_still_the_next_rung(self):
+        """Ranked 2 and 3 with 6 posts each: a strictly-more query skipped from #3 straight to #1."""
+        self.save(ALICE.id, 9, 1)
+        self.save(BOB.id, 6, 2)
+        self.save(CAROL.id, 6, 3)
+        self.save(DAVE.id, 4, 4)
+
+        self.assertEqual(((BOB.id, 6, 2), (DAVE.id, 4, 4)), self.neighbours(3))
+        self.assertEqual(((ALICE.id, 9, 1), (CAROL.id, 6, 3)), self.neighbours(2))
+
+    def test_the_top_and_the_last_member_with_a_post(self):
+        self.save(ALICE.id, 9, 1)
+        self.save(BOB.id, 6, 2)
+        self.save(CAROL.id, 0, 3)
+
+        self.assertEqual((None, (BOB.id, 6, 2)), self.neighbours(1))
+        self.assertEqual(((ALICE.id, 9, 1), None), self.neighbours(2))
+
+    def test_skips_a_member_who_asked_not_to_be_featured(self):
+        self.save(ALICE.id, 9, 1)
+        self.save(BOB.id, 6, 2)
+        self.save(CAROL.id, 4, 3)
+        self.save(DAVE.id, 2, 4)
+        opt_out_repo.set_opted_out(self.connection, BOB.id, True)
+        opt_out_repo.set_opted_out(self.connection, DAVE.id, True)
+
+        self.assertEqual(((ALICE.id, 9, 1), None), self.neighbours(3))
+
+    def test_ranks_stored_in_another_shape_are_passed_over(self):
+        self.save(ALICE.id, 9, None, user_ranks="1")
+        self.save(BOB.id, 6, None, user_ranks="{}")
+        self.save(CAROL.id, 4, 3)
+
+        self.assertEqual((None, None), self.neighbours(3))
+
+
+@skip_without_database
+class GlobalWrappedTotalsTests(DatabaseTestCase):
+    """Everyone's Wrapped numbers across servers, for the top percentages on a member's Wrapped."""
+
+    def save(self, guild_id, user_id, posts, messages_sent=None, users_fans="{}", fan_of_users="{}",
+             most_used_emojis="{}", most_used_channels="{}"):
+        hof_wrapped_repo.insert_hof_wrapped(
+            self.connection, guild_id=guild_id, user_id=user_id, year=version.WRAPPED_YEAR, reaction_count=0,
+            hof_message_posts=posts, most_used_channels=most_used_channels, most_used_emojis=most_used_emojis,
+            most_reacted_post_message_id=None, most_reacted_post_channel_id=None,
+            most_reacted_post_reaction_count=0, fan_of_users=fan_of_users, users_fans=users_fans, user_ranks="{}")
+        if messages_sent is not None:
+            self.execute("UPDATE hof_wrapped SET messages_sent = %s WHERE guild_id = %s AND user_id = %s",
+                         (messages_sent, guild_id, user_id))
+
+    def setUp(self):
+        super().setUp()
+        for guild_id in (FIRST, SECOND):
+            server_config_repo.insert_server_config(self.connection, guild_id)
+            # Enough members in each server's Wrapped to count, none of them with anything
+            for member in range(hof_wrapped_repo.GLOBAL_MIN_SERVER_MEMBERS):
+                self.save(guild_id, 1000 + member, 0)
+        self.save(FIRST, 1, 3, messages_sent=30, users_fans=json.dumps({"7": 4, "8": 2}),
+                  fan_of_users=json.dumps({"2": 5}), most_used_emojis=json.dumps({"🔥": 5}),
+                  most_used_channels=json.dumps({"500": 3}))
+        self.save(SECOND, 1, 2, users_fans=json.dumps({"9": 1}), most_used_channels=json.dumps({"800": 1, "801": 1}))
+        # A Wrapped stored before these columns held JSON objects counts as none of them
+        self.save(FIRST, 2, 4, messages_sent=8, users_fans="[]", most_used_channels="")
+
+    def totals(self):
+        return sorted(hof_wrapped_repo.get_global_wrapped_totals(self.connection, version.WRAPPED_YEAR))
+
+    def test_adds_up_each_members_numbers_across_servers(self):
+        # The members with nothing are in both servers, so each is counted once
+        self.assertEqual([(0,) * 7] * 10 + [(4, 0, 0, 0, 0, 4, 8), (5, 7, 5, 5, 3, 3, 30)], self.totals())
+        self.assertEqual(dict(zip(hof_wrapped_repo.GLOBAL_FIELDS, (5, 7, 5, 5, 3, 3, 30))),
+                         hof_wrapped_repo.get_member_global_wrapped(self.connection, 1, version.WRAPPED_YEAR))
+
+    def test_leaves_out_servers_not_counted_in_totals_across_servers(self):
+        self.execute("UPDATE server_configs SET count_in_global_profiles = FALSE WHERE guild_id = %s", (SECOND,))
+
+        self.assertIn((3, 6, 5, 5, 1, 3, 30), self.totals())
+
+    def test_leaves_out_small_servers(self):
+        # Two fewer, so SECOND has one member fewer than it takes, counting member 1
+        self.execute("DELETE FROM hof_wrapped WHERE guild_id = %s AND user_id IN (1000, 1001)", (SECOND,))
+
+        self.assertIn((3, 6, 5, 5, 1, 3, 30), self.totals())
+
+    def test_leaves_out_opted_out_members_and_hidden_totals(self):
+        opt_out_repo.set_opted_out(self.connection, 1, True)
+        self.assertNotIn(5, [row[0] for row in self.totals()])
+
+        self.execute("INSERT INTO hidden_global_profile (user_id) VALUES (2)")
+        self.assertEqual([0], sorted({row[0] for row in self.totals()}))
+        self.assertEqual(dict.fromkeys(hof_wrapped_repo.GLOBAL_FIELDS, 0),
+                         hof_wrapped_repo.get_member_global_wrapped(self.connection, 2, version.WRAPPED_YEAR))
+
+    def test_reads_a_servers_fame_rates(self):
+        self.assertEqual([(3, 30), (4, 8)], sorted(hof_wrapped_repo.get_guild_fame_rates(
+            self.connection, FIRST, version.WRAPPED_YEAR)))
+
+
+
+@skip_without_database
+class GlobalWrappedTotalsLoadTests(DatabaseTestCase):
+    """
+    Everyone's totals read from a year of Wrapped at the scale of Hall of Fame's servers: 600 servers of 40
+    members each, every one with fans, emojis and channels stored as JSON. Read once an hour, so the first card in
+    each hour waits for it. The bound is loose, to catch a query that grows faster than the rows, not to time the Pi
+    """
+
+    SERVERS, MEMBERS, SECONDS = 600, 40, 20
+
+    def setUp(self):
+        super().setUp()
+        self.execute("INSERT INTO server_configs (guild_id) SELECT guild FROM generate_series(1, %s) AS guild",
+                     (self.SERVERS,))
+        # Each member is in two servers next to each other, so their numbers are added up across servers
+        self.execute(
+            """
+            INSERT INTO hof_wrapped (guild_id, user_id, year, reaction_count, hof_message_posts, most_used_channels,
+                                     most_used_emojis, fan_of_users, users_fans, user_ranks, messages_sent)
+            SELECT guild, (guild / 2) * 100 + member, %s, 0, member %% 7,
+                   '{"500": 3, "501": 1}', '{"🔥": 5, "💀": 1}', '{"2": 5}', '{"7": 4, "8": 2}', '{}', 100
+            FROM generate_series(1, %s) AS guild, generate_series(1, %s) AS member
+            """, (version.WRAPPED_YEAR, self.SERVERS, self.MEMBERS))
+
+    def test_everyones_totals_for_hall_of_fames_servers(self):
+        started = time.perf_counter()
+        totals = hof_wrapped_repo.get_global_wrapped_totals(self.connection, version.WRAPPED_YEAR)
+        took = time.perf_counter() - started
+
+        self.assertLess(took, self.SECONDS, f"everyone's totals took {took:.1f}s")
+        self.assertEqual((self.SERVERS // 2 + 1) * self.MEMBERS, len(totals))
+        # Member 3 of servers 2 and 3: 3 posts, 6 received, 5 given, 6 emojis and 2 channels in each, added up
+        self.assertEqual(dict(zip(hof_wrapped_repo.GLOBAL_FIELDS, (6, 12, 10, 12, 4, 6, 200))),
+                         hof_wrapped_repo.get_member_global_wrapped(self.connection, 103, version.WRAPPED_YEAR))
+
 
 if __name__ == "__main__":
     unittest.main()

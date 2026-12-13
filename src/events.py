@@ -4,6 +4,7 @@ import datetime
 import concurrency
 import setup_check
 import utils
+import wrapped_card
 from caches import ExpiringSet
 from translations import messages
 from enums import command_refs, log_type
@@ -388,6 +389,7 @@ async def clean_up_departed_guilds(bot: discord.Client, connection, server_class
                 # Dated when the server was first found missing rather than today, so the statistics count
                 # the departure in the month it happened instead of after the grace period
                 record_guild_leave(connection, guild_id, since, commit=False)
+            wrapped_card.forget_global_totals()
         except Exception as e:
             connection.rollback()
             await utils.logging(bot, f"Could not clean up departed server {guild_id}: {e}", guild_id)
