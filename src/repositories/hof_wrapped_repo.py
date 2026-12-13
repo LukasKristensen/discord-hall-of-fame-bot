@@ -26,6 +26,9 @@ def create_hof_wrapped_table(connection):
     # How many messages the member sent in the server that year, as Discord's message search counts them,
     # for the fame rate. Null for a Wrapped made before it existed, or when the search gave no answer
     cursor.execute("ALTER TABLE hof_wrapped ADD COLUMN IF NOT EXISTS messages_sent INTEGER")
+    # Every reaction the member's posts that year received, as the board counted them, whoever gave them. Null for
+    # a Wrapped made before it existed, which counts its fans' reactions instead
+    cursor.execute("ALTER TABLE hof_wrapped ADD COLUMN IF NOT EXISTS reactions_received INTEGER")
     connection.commit()
     cursor.close()
 
@@ -40,7 +43,7 @@ def lock_fan_lists(cursor):
     cursor.execute("SELECT pg_advisory_xact_lock(%s)", (FAN_LISTS_LOCK,))
 
 
-def insert_hof_wrapped(connection, guild_id, user_id, year, reaction_count, hof_message_posts, most_used_channels, most_used_emojis, most_reacted_post_message_id, most_reacted_post_channel_id, most_reacted_post_reaction_count, fan_of_users, users_fans, user_ranks, messages_sent=None):
+def insert_hof_wrapped(connection, guild_id, user_id, year, reaction_count, hof_message_posts, most_used_channels, most_used_emojis, most_reacted_post_message_id, most_reacted_post_channel_id, most_reacted_post_reaction_count, fan_of_users, users_fans, user_ranks, messages_sent=None, reactions_received=None):
     """
     Save a member's Wrapped for a guild and year. Nothing is saved for a member who asked not to be
     featured, and they are taken out of the fan lists, whoever calls this, since a Wrapped records whose
@@ -51,14 +54,15 @@ def insert_hof_wrapped(connection, guild_id, user_id, year, reaction_count, hof_
     lock_fan_lists(cursor)
     cursor.execute("""
         INSERT INTO hof_wrapped (
-            guild_id, user_id, year, reaction_count, hof_message_posts, most_used_channels, most_used_emojis, most_reacted_post_message_id, most_reacted_post_channel_id, most_reacted_post_reaction_count, fan_of_users, users_fans, user_ranks, messages_sent
+            guild_id, user_id, year, reaction_count, hof_message_posts, most_used_channels, most_used_emojis, most_reacted_post_message_id, most_reacted_post_channel_id, most_reacted_post_reaction_count, fan_of_users, users_fans, user_ranks, messages_sent,
+            reactions_received
         )
         SELECT %(guild_id)s, %(user_id)s, %(year)s, %(reaction_count)s, %(hof_message_posts)s,
                %(most_used_channels)s, %(most_used_emojis)s, %(most_reacted_post_message_id)s,
                %(most_reacted_post_channel_id)s, %(most_reacted_post_reaction_count)s,
                (%(fan_of_users)s::jsonb - ARRAY(SELECT user_id::text FROM opted_out_member))::text,
                (%(users_fans)s::jsonb - ARRAY(SELECT user_id::text FROM opted_out_member))::text,
-               %(user_ranks)s, %(messages_sent)s
+               %(user_ranks)s, %(messages_sent)s, %(reactions_received)s
         WHERE NOT EXISTS (SELECT 1 FROM opted_out_member WHERE user_id = %(user_id)s)
         ON CONFLICT (guild_id, user_id, year) DO UPDATE SET
             reaction_count=EXCLUDED.reaction_count,
@@ -72,6 +76,7 @@ def insert_hof_wrapped(connection, guild_id, user_id, year, reaction_count, hof_
             users_fans=EXCLUDED.users_fans,
             user_ranks=EXCLUDED.user_ranks,
             messages_sent=EXCLUDED.messages_sent,
+            reactions_received=EXCLUDED.reactions_received,
             created_at=CURRENT_TIMESTAMP
     """,
     {"guild_id": guild_id, "user_id": user_id, "year": year, "reaction_count": reaction_count,
@@ -79,7 +84,8 @@ def insert_hof_wrapped(connection, guild_id, user_id, year, reaction_count, hof_
      "most_used_emojis": most_used_emojis, "most_reacted_post_message_id": most_reacted_post_message_id,
      "most_reacted_post_channel_id": most_reacted_post_channel_id,
      "most_reacted_post_reaction_count": most_reacted_post_reaction_count, "fan_of_users": fan_of_users,
-     "users_fans": users_fans, "user_ranks": user_ranks, "messages_sent": messages_sent})
+     "users_fans": users_fans, "user_ranks": user_ranks, "messages_sent": messages_sent,
+     "reactions_received": reactions_received})
     connection.commit()
     cursor.close()
 
@@ -147,7 +153,8 @@ def _json_object(column: str) -> str:
 # posts and messages behind the fame rate, counted only where the messages were
 GLOBAL_FIELDS = {
     "hallOfFameMessagePosts": "hof_wrapped.hof_message_posts",
-    "usersFans": f"(SELECT SUM(value::numeric) FROM jsonb_each_text({_json_object('users_fans')}))",
+    "usersFans": f"COALESCE(hof_wrapped.reactions_received, "
+                 f"(SELECT SUM(value::numeric) FROM jsonb_each_text({_json_object('users_fans')})))",
     "fanOfUsers": f"(SELECT SUM(value::numeric) FROM jsonb_each_text({_json_object('fan_of_users')}))",
     "mostUsedEmojis": f"(SELECT SUM(value::numeric) FROM jsonb_each_text({_json_object('most_used_emojis')}))",
     "mostUsedChannels": f"(SELECT COUNT(*) FROM jsonb_object_keys({_json_object('most_used_channels')}))",

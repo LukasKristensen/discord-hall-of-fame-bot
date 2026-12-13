@@ -23,7 +23,7 @@ from constants import version
 from repositories import hall_of_fame_message_repo, hof_wrapped_repo, opt_out_repo, server_config_repo
 
 from tests.integration.database import DatabaseTestCase, SingleConnectionPool, database_url, skip_without_database
-from tests.integration.discord_world import Author, Bot, Guild, SourceChannel
+from tests.integration.discord_world import Author, Bot, Guild, SourceChannel, SourceThread
 
 FIRST, SECOND = 9001, 9002
 ALICE, BOB, CAROL, DAVE = Author(101), Author(102), Author(103), Author(104)
@@ -181,6 +181,28 @@ class WrappedGenerationTests(WrappedTestCase):
             await self.generate(FIRST)
 
         self.assertEqual([1, 2, 3], sorted(fetched))
+
+    async def test_counts_posts_in_threads_archived_ones_included(self):
+        """A forum's posts are threads, and threads are often archived by December"""
+        self.feature(SourceThread(600, self.first_channel), 20, BOB, {"🔥": [ALICE.id]})
+        self.feature(SourceThread(601, self.first_channel, archived=True), 21, BOB, {"😂": [CAROL.id]})
+        await self.generate(FIRST)
+
+        bob = self.wrapped(FIRST, BOB.id)
+        self.assertEqual(3, bob["hof_message_posts"])
+        # Counted for the channel the threads are in, not for each thread
+        self.assertEqual({"500": 3}, bob["most_used_channels"])
+        # Carol has never had a post featured, so she is not one of his fans, but her reaction is still received
+        self.assertEqual({str(ALICE.id): 2}, bob["users_fans"])
+
+    async def test_counts_every_reaction_a_members_posts_received(self):
+        """Whoever gave them, members who never had a post featured included, as the board counts them"""
+        await self.generate(FIRST)
+
+        # Alice's two posts: Bob and Carol on the first, Bob on the second. Carol has no Wrapped, so she is no fan
+        alice = self.wrapped(FIRST, ALICE.id)
+        self.assertEqual(3, alice["reactions_received"])
+        self.assertEqual({str(BOB.id): 2}, alice["users_fans"])
 
     async def test_records_the_channels_posts_came_from(self):
         await self.generate(FIRST)

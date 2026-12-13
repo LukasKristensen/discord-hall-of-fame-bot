@@ -227,7 +227,7 @@ class WrappedCardTests(unittest.IsolatedAsyncioTestCase):
             raise rate_limited()
 
         channel = types.SimpleNamespace(fetch_message=fetch)
-        guild = types.SimpleNamespace(get_channel=lambda _id: channel)
+        guild = types.SimpleNamespace(get_channel_or_thread=lambda _id: channel)
         summary = types.SimpleNamespace(best_post_channel_id=1, best_post_message_id=2)
 
         self.assertIsNone(await wrapped_card.fetch_best_post(guild, summary))

@@ -938,10 +938,94 @@ class GlobalTotalsLoadTests(unittest.TestCase):
         self.assertEqual(1 + sum(1 for row in rows if row[0] > members[top]["hallOfFameMessagePosts"]), place)
 
 
+async def gone(_channel_id):
+    raise discord.NotFound(types.SimpleNamespace(status=404, reason="Not Found"), "Unknown Channel")
+
+
+class FindChannelTests(unittest.IsolatedAsyncioTestCase):
+    """Where a post was written: a channel or a thread, archived threads included, which discord.py does not keep"""
+
+    def guild(self, kept=None, fetched=None, fetch_error=None):
+        asked = []
+
+        async def fetch_channel(channel_id):
+            asked.append(channel_id)
+            if fetch_error is not None:
+                raise fetch_error
+            if fetched is None:
+                await gone(channel_id)
+            return fetched
+
+        return types.SimpleNamespace(get_channel_or_thread=lambda _channel_id: kept, fetch_channel=fetch_channel), asked
+
+    async def test_a_channel_or_thread_discord_py_keeps(self):
+        thread = types.SimpleNamespace(fetch_message=None)
+        guild, asked = self.guild(kept=thread)
+
+        self.assertIs(thread, await wrapped_card.find_channel(guild, 5))
+        self.assertEqual([], asked)
+
+    async def test_an_archived_thread_is_asked_for(self):
+        thread = types.SimpleNamespace(fetch_message=None)
+        guild, asked = self.guild(fetched=thread)
+
+        self.assertIs(thread, await wrapped_card.find_channel(guild, 5))
+        self.assertEqual([5], asked)
+
+    async def test_none_when_gone_or_unable_to_hold_messages(self):
+        guild, _asked = self.guild()
+        self.assertIsNone(await wrapped_card.find_channel(guild, 5))
+
+        forum = types.SimpleNamespace(id=5)
+        guild, _asked = self.guild(kept=forum)
+        self.assertIsNone(await wrapped_card.find_channel(guild, 5))
+
+    async def test_an_error_from_discord_is_not_hidden(self):
+        """Making Wrapped counts it as a post not read, so the server is tried again"""
+        error = discord.HTTPException(types.SimpleNamespace(status=500, reason="Server Error"), "down")
+        guild, _asked = self.guild(fetch_error=error)
+
+        with self.assertRaises(discord.HTTPException):
+            await wrapped_card.find_channel(guild, 5)
+
+    async def test_the_best_post_in_an_archived_thread(self):
+        post = types.SimpleNamespace(content="Hul 1")
+
+        async def fetch_message(_message_id):
+            return post
+
+        guild, _asked = self.guild(fetched=types.SimpleNamespace(fetch_message=fetch_message))
+        self.assertIs(post, await wrapped_card.fetch_post(guild, 5, 6))
+
+
+class ReactionsReceivedTests(unittest.TestCase):
+    """Every reaction the member's posts received, whoever gave them, rather than only their fans' reactions"""
+
+    def test_every_reaction_the_posts_received(self):
+        summary = wrapped_card.build_summary(wrapped_row(reactions_received=25), TOTALS)
+
+        self.assertEqual(25, summary.reactions_received)
+        self.assertEqual(25, summary.rank_values["usersFans"])
+
+    def test_a_wrapped_made_before_counts_its_fans_reactions(self):
+        row = wrapped_row(reactions_received=None)
+        fans = sum(json.loads(row["users_fans"]).values())
+        summary = wrapped_card.build_summary(row, TOTALS)
+
+        self.assertEqual(fans, summary.reactions_received)
+
+    def test_none_received_has_no_rank_line(self):
+        row = wrapped_row(reactions_received=0, user_ranks=json.dumps({"usersFans": 2}))
+        summary = wrapped_card.build_summary(row, TOTALS)
+
+        self.assertFalse(any("received" in line for line in wrapped_card.rank_lines(summary, wrapped_card.Walk())))
+
+
 class SendWrappedTests(unittest.IsolatedAsyncioTestCase):
     async def send(self):
         interaction = FakeInteraction()
-        interaction.guild = types.SimpleNamespace(get_channel=lambda _channel_id: None)
+        interaction.guild = types.SimpleNamespace(get_channel_or_thread=lambda _channel_id: None,
+                                                  fetch_channel=gone)
         await wrapped_card.send_wrapped(interaction, wrapped_row(), TOTALS)
         [(_content, sent)] = interaction.followups
         return interaction, sent

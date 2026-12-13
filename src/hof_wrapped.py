@@ -31,6 +31,8 @@ class WrappedIncomplete(Exception):
 class User:
     def __init__(self, user_id):
         self.reactionCount = 0  # Only reactions on HOF messages
+        # Every reaction the member's posts received, as the board counts them, whoever gave them
+        self.reactionsReceived = 0
         self.hallOfFameMessagePosts = 0
         self.fanOfUsers = {}
         self.usersFans = {}
@@ -84,6 +86,7 @@ async def process_message_reactions(message: discord.Message, connection):
 
     highest_reaction_count = await message_reactions.reaction_count(message, connection)
     user_author.hallOfFameMessagePosts += 1
+    user_author.reactionsReceived += highest_reaction_count
     total_hall_of_fame_posts += 1
 
     if highest_reaction_count > user_author.mostReactedPost["reaction_count"]:
@@ -163,8 +166,13 @@ async def process_hof_messages_from_db(guild: discord.Guild, connection):
             continue
         channel_id = message['channel_id']
         message_id = message['message_id']
-        channel = guild.get_channel(channel_id)
-        if not isinstance(channel, discord.TextChannel):
+        try:
+            channel = await wrapped_card.find_channel(guild, channel_id)
+        except Exception:
+            # Discord could not be reached or answered with an error, which a later run may not meet
+            posts_not_read += 1
+            continue
+        if channel is None:
             continue
         try:
             message = await channel.fetch_message(message_id)
@@ -182,11 +190,10 @@ async def process_hof_messages_from_db(guild: discord.Guild, connection):
         user = users[message.author.id]
         user.credited_posts.append(message_id)
         await process_message_reactions(message, connection)
-        # Most used channels
-        if channel.id not in user.mostUsedChannels:
-            user.mostUsedChannels[channel.id] = 1
-        else:
-            user.mostUsedChannels[channel.id] += 1
+        # Most used channels. A post in a thread counts for the channel the thread is in, such as a forum, rather
+        # than for the thread, which is often one conversation
+        place = channel.parent_id if isinstance(channel, discord.Thread) and channel.parent_id else channel.id
+        user.mostUsedChannels[place] = user.mostUsedChannels.get(place, 0) + 1
     print(f"{len(users)} members with posts this year", flush=True)
     return users
 
@@ -358,7 +365,7 @@ def rank_stats(users: dict):
         rankings["mostUsedChannels"].append((user.id, len(user.mostUsedChannels)))
         rankings["mostUsedEmojis"].append((user.id, sum(user.mostUsedEmojis.values())))
         rankings["fanOfUsers"].append((user.id, sum(user.fanOfUsers.values())))
-        rankings["usersFans"].append((user.id, sum(user.usersFans.values())))
+        rankings["usersFans"].append((user.id, user.reactionsReceived))
     for key in rankings.keys():
         rankings[key].sort(key=lambda x: x[1], reverse=True)
     return rankings
@@ -407,7 +414,8 @@ def save_user_wrapped_to_db(guild_id, user, year):
         fan_of_users=json.dumps(user.fanOfUsers),
         users_fans=json.dumps(user.usersFans),
         user_ranks=json.dumps(user_ranks),
-        messages_sent=user.messagesSent
+        messages_sent=user.messagesSent,
+        reactions_received=user.reactionsReceived
     )
     connection.commit()
     cursor.close()
@@ -589,6 +597,15 @@ def most_reacted_post_text(post, jump_url: str, count: int) -> str:
     return "\n".join(f"> {line}" for line in quote.splitlines()) + f"\n{link}"
 
 
+def reactions_received(row: dict) -> int:
+    """
+    Every reaction a member's posts received, as the board counted them. A Wrapped made before that was stored
+    counts the reactions its member gave instead, as the server Wrapped's total did then
+    """
+    received = row.get('reactions_received')
+    return received if received is not None else row.get('reaction_count') or 0
+
+
 def create_server_embed(guild, users, post=None):
     """
     The server's Wrapped, ending on its most reacted post: its words and its picture at the bottom, when the post
@@ -599,7 +616,7 @@ def create_server_embed(guild, users, post=None):
 
     # Aggregate totals
     total_posts = sum(user.get('hof_message_posts', 0) if isinstance(user, dict) else user.hallOfFameMessagePosts for user in user_list)
-    total_reactions = sum(user.get('reaction_count', 0) if isinstance(user, dict) else user.reactionCount for user in user_list)
+    total_reactions = sum(reactions_received(user) for user in user_list)
 
     # Aggregate most used channels
     channel_counts = {}
