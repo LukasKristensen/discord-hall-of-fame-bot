@@ -45,7 +45,7 @@ class WrappedTestCase(DatabaseTestCase):
         for guild_id in (FIRST, SECOND):
             server_config_repo.insert_server_config(self.connection, guild_id)
 
-        # FIRST: Alice has two posts, Bob one. Carol reacts but never posts, so she has no Wrapped
+        # FIRST: Alice has two posts, Bob one. Carol reacts but never posts
         self.feature(self.first_channel, 1, ALICE, {"🔥": [BOB.id, CAROL.id]})
         self.feature(self.first_channel, 2, ALICE, {"😂": [BOB.id]})
         self.feature(self.first_channel, 3, BOB, {"🔥": [ALICE.id]})
@@ -84,11 +84,41 @@ class WrappedTestCase(DatabaseTestCase):
 
 
 class WrappedGenerationTests(WrappedTestCase):
-    async def test_saves_a_wrapped_for_every_member_who_was_featured(self):
+    async def test_saves_a_wrapped_for_every_member_who_was_featured_or_reacted(self):
         await self.generate(FIRST)
 
-        self.assertEqual({ALICE.id, BOB.id}, {row[0] for row in self.rows(
+        self.assertEqual({ALICE.id, BOB.id, CAROL.id}, {row[0] for row in self.rows(
             "SELECT user_id FROM hof_wrapped WHERE guild_id = %s", (FIRST,))})
+
+    async def test_a_member_who_only_reacted_has_their_reactions_and_favourites(self):
+        await self.generate(FIRST)
+
+        carol = self.wrapped(FIRST, CAROL.id)
+        self.assertEqual(0, carol["hof_message_posts"])
+        self.assertEqual(1, carol["reaction_count"])
+        self.assertEqual({str(ALICE.id): 1}, carol["fan_of_users"])
+        self.assertEqual({"🔥": 1}, carol["most_used_emojis"])
+        self.assertIsNone(carol["messages_sent"], "only members with a post are searched for")
+
+    async def test_a_member_who_only_reacted_and_asked_not_to_be_featured_gets_no_wrapped(self):
+        opt_out_repo.set_opted_out(self.connection, CAROL.id, True)
+        await self.generate(FIRST)
+
+        self.assertIsNone(self.wrapped(FIRST, CAROL.id))
+
+    async def test_a_member_who_only_reacted_and_opts_out_while_wrapped_runs_gets_no_wrapped(self):
+        read_posts = hof_wrapped.process_hof_messages_from_db
+
+        async def read_then_opt_out(guild, connection):
+            result = await read_posts(guild, connection)
+            opt_out_repo.set_opted_out(self.connection, CAROL.id, True)
+            return result
+
+        with mock.patch.object(hof_wrapped, "process_hof_messages_from_db", read_then_opt_out):
+            await self.generate(FIRST)
+
+        self.assertIsNone(self.wrapped(FIRST, CAROL.id))
+        self.assertEqual({str(BOB.id): 2}, self.wrapped(FIRST, ALICE.id)["users_fans"])
 
     async def test_counts_each_members_posts_this_year(self):
         await self.generate(FIRST)
@@ -217,7 +247,8 @@ class WrappedGenerationTests(WrappedTestCase):
         await self.generate(FIRST)
         await self.generate(SECOND)
 
-        self.assertEqual({DAVE.id}, {row[0] for row in self.rows(
+        # Alice reacted to Dave's post there
+        self.assertEqual({DAVE.id, ALICE.id}, {row[0] for row in self.rows(
             "SELECT user_id FROM hof_wrapped WHERE guild_id = %s", (SECOND,))})
         self.assertEqual(1, self.wrapped(SECOND, DAVE.id)["hof_message_posts"])
 
@@ -232,15 +263,53 @@ class WrappedGenerationTests(WrappedTestCase):
         await self.generate(FIRST)
         await self.generate(FIRST)
 
-        self.assertEqual([(2,)], self.rows("SELECT COUNT(*) FROM hof_wrapped WHERE guild_id = %s", (FIRST,)))
+        self.assertEqual([(3,)], self.rows("SELECT COUNT(*) FROM hof_wrapped WHERE guild_id = %s", (FIRST,)))
         self.assertEqual(2, self.wrapped(FIRST, ALICE.id)["hof_message_posts"])
 
+    def delete_data(self, member):
+        """What deleting their data on /my_data does to posts and Wrapped"""
+        hall_of_fame_message_repo.remove_author(self.connection, member.id)
+        hof_wrapped_repo.remember_deletion(self.connection, member.id)
+        hof_wrapped_repo.delete_hof_wrapped_for_user(self.connection, member.id)
+
     async def test_a_deleted_member_is_not_generated_again(self):
-        """After deleting their data the member's posts have no author, so Wrapped has nobody to credit."""
-        hall_of_fame_message_repo.remove_author(self.connection, ALICE.id)
+        """Their posts have no author, and their reactions on Bob's post would otherwise bring them back."""
+        self.delete_data(ALICE)
         await self.generate(FIRST)
 
         self.assertIsNone(self.wrapped(FIRST, ALICE.id))
+        self.assertEqual({}, self.wrapped(FIRST, BOB.id)["users_fans"])
+
+    async def test_a_member_who_only_reacted_and_deleted_is_not_generated_again(self):
+        self.delete_data(CAROL)
+        await self.generate(FIRST)
+
+        self.assertIsNone(self.wrapped(FIRST, CAROL.id))
+        self.assertEqual({str(BOB.id): 2}, self.wrapped(FIRST, ALICE.id)["users_fans"])
+
+    async def test_a_deletion_in_an_earlier_year_leaves_them_in(self):
+        """Their reactions this year came after they deleted, so they are new"""
+        self.delete_data(CAROL)
+        self.execute("UPDATE wrapped_deleted_member SET deleted_at = make_date(%s, 6, 1)",
+                     (version.WRAPPED_YEAR - 1,))
+        await self.generate(FIRST)
+
+        self.assertIsNotNone(self.wrapped(FIRST, CAROL.id))
+
+    async def test_a_member_who_only_reacted_and_deletes_while_rows_are_saved_keeps_no_row(self):
+        await self.delete_while_saving(CAROL)
+
+        self.assertIsNone(self.wrapped(FIRST, CAROL.id))
+        self.assertNotIn(str(CAROL.id), self.wrapped(FIRST, ALICE.id)["users_fans"])
+
+    async def test_old_deletions_are_forgotten_after_the_year_after(self):
+        self.delete_data(ALICE)
+        self.delete_data(CAROL)
+        self.execute("UPDATE wrapped_deleted_member SET deleted_at = CURRENT_TIMESTAMP - INTERVAL '3 years' "
+                     "WHERE user_id = %s", (ALICE.id,))
+
+        self.assertEqual(1, hof_wrapped_repo.forget_old_deletions(self.connection))
+        self.assertEqual([(CAROL.id,)], self.rows("SELECT user_id FROM wrapped_deleted_member"))
 
     async def delete_while_reading(self, member):
         """Run Wrapped with the member deleting their data after the posts were read"""
@@ -248,7 +317,7 @@ class WrappedGenerationTests(WrappedTestCase):
 
         async def read_then_delete(guild, connection):
             result = await read_posts(guild, connection)
-            hall_of_fame_message_repo.remove_author(self.connection, member.id)
+            self.delete_data(member)
             return result
 
         with mock.patch.object(hof_wrapped, "process_hof_messages_from_db", read_then_delete):
@@ -279,13 +348,11 @@ class WrappedGenerationTests(WrappedTestCase):
             save(guild_id, user, year)
             saved.append(user.id)
             if len(saved) == 1:
-                # What deleting their data on /my_data does to posts and Wrapped
-                hall_of_fame_message_repo.remove_author(self.connection, member.id)
-                hof_wrapped_repo.delete_hof_wrapped_for_user(self.connection, member.id)
+                self.delete_data(member)
 
         with mock.patch.object(hof_wrapped, "save_user_wrapped_to_db", save_then_delete):
             await self.generate(FIRST)
-        self.assertEqual(2, len(saved))
+        self.assertEqual(3, len(saved))
 
     async def test_a_member_who_deletes_while_rows_are_saved_keeps_no_row(self):
         await self.delete_while_saving(BOB)
@@ -388,7 +455,7 @@ class OptedOutFriendTests(WrappedTestCase):
         embed = hof_wrapped.create_server_embed(types.SimpleNamespace(id=FIRST, name="First", icon=None), rows)
         shown = " ".join([embed.description or ""] + [f"{field.name} {field.value}" for field in embed.fields])
 
-        self.assertEqual([ALICE.id], [row["user_id"] for row in rows])
+        self.assertEqual({ALICE.id, CAROL.id}, {row["user_id"] for row in rows})
         self.assertNotIn(f"<@{BOB.id}>", shown)
         self.assertIn(f"<@{ALICE.id}>", shown)
 
@@ -447,9 +514,6 @@ class OptedOutFriendTests(WrappedTestCase):
 
     async def test_a_friend_who_opted_out_is_left_out_in_every_server(self):
         """Alice reacted to Dave's post in the second server, where she never posted herself."""
-        await self.generate(SECOND)
-        self.assertEqual({str(ALICE.id): 1}, self.wrapped(SECOND, DAVE.id)["users_fans"])
-
         self.feature(self.second_channel, 11, ALICE, {"🔥": [DAVE.id]})
         opt_out_repo.set_opted_out(self.connection, ALICE.id, True)
         await self.generate(SECOND)
@@ -659,8 +723,8 @@ class GlobalWrappedTotalsTests(DatabaseTestCase):
         super().setUp()
         for guild_id in (FIRST, SECOND):
             server_config_repo.insert_server_config(self.connection, guild_id)
-            # Enough members in each server's Wrapped to count, none of them with anything
-            for member in range(hof_wrapped_repo.GLOBAL_MIN_SERVER_MEMBERS):
+            # Members with nothing, in both servers
+            for member in range(10):
                 self.save(guild_id, 1000 + member, 0)
         self.save(FIRST, 1, 3, messages_sent=30, users_fans=json.dumps({"7": 4, "8": 2}),
                   fan_of_users=json.dumps({"2": 5}), most_used_emojis=json.dumps({"🔥": 5}),
@@ -683,11 +747,10 @@ class GlobalWrappedTotalsTests(DatabaseTestCase):
 
         self.assertIn((3, 6, 5, 5, 1, 3, 30), self.totals())
 
-    def test_leaves_out_small_servers(self):
-        # Two fewer, so SECOND has one member fewer than it takes, counting member 1
-        self.execute("DELETE FROM hof_wrapped WHERE guild_id = %s AND user_id IN (1000, 1001)", (SECOND,))
+    def test_counts_a_server_of_one(self):
+        self.execute("DELETE FROM hof_wrapped WHERE guild_id = %s AND user_id <> 1", (SECOND,))
 
-        self.assertIn((3, 6, 5, 5, 1, 3, 30), self.totals())
+        self.assertIn((5, 7, 5, 5, 3, 3, 30), self.totals())
 
     def test_leaves_out_opted_out_members_and_hidden_totals(self):
         opt_out_repo.set_opted_out(self.connection, 1, True)

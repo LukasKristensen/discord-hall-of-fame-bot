@@ -1296,6 +1296,58 @@ class OwnReactionTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual({author: 1}, hof_wrapped.users[friend].fanOfUsers)
 
 
+class ReactorsTests(unittest.IsolatedAsyncioTestCase):
+    """Everyone who reacted gets a Wrapped of their own, except bots and members left out before the posts were read"""
+
+    async def react(self, reactors, left_out=()):
+        import types
+        from unittest import mock
+        import hof_wrapped
+
+        class Users:
+            def __aiter__(self):
+                async def gen():
+                    for reactor in reactors:
+                        yield reactor
+                return gen()
+
+        author = 1
+        reaction = types.SimpleNamespace(emoji="🔥", users=lambda: Users())
+        message = types.SimpleNamespace(author=types.SimpleNamespace(id=author), reactions=[reaction])
+
+        async def count(*_args, **_kwargs):
+            return len(reactors)
+
+        with mock.patch.dict(hof_wrapped.users, {author: hof_wrapped.User(author)}, clear=True), \
+                mock.patch.object(hof_wrapped, "left_out", set(left_out)), \
+                mock.patch.object(hof_wrapped.message_reactions, "reaction_count", count):
+            await hof_wrapped.process_message_reactions(message, None)
+            return dict(hof_wrapped.users)
+
+    async def test_a_member_who_only_reacted_is_added_with_their_reaction(self):
+        import types
+        users = await self.react([types.SimpleNamespace(id=2, bot=False)])
+
+        self.assertEqual({1, 2}, set(users))
+        self.assertEqual(1, users[2].reactionCount)
+        self.assertEqual({1: 1}, users[2].fanOfUsers)
+        self.assertEqual({2: 1}, users[1].usersFans)
+
+    async def test_a_bot_is_no_fan_and_gets_no_wrapped(self):
+        import types
+        users = await self.react([types.SimpleNamespace(id=2, bot=True)])
+
+        self.assertEqual({1}, set(users))
+        self.assertEqual({}, users[1].usersFans)
+
+    async def test_a_member_left_out_is_not_added_back(self):
+        """Their reaction still lands in the fan list here; the save takes them out of it"""
+        import types
+        users = await self.react([types.SimpleNamespace(id=2, bot=False)], left_out=[2])
+
+        self.assertEqual({1}, set(users))
+
+
 class ReactionsGivenTests(unittest.IsolatedAsyncioTestCase):
     """Reactions given were counted once per emoji and once more per post, so three emojis counted four."""
 

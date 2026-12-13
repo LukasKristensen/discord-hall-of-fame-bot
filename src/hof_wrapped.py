@@ -18,6 +18,10 @@ import commands as commands_module
 import wrapped_card
 
 users = {}
+# The members with a post on the server's board, in any year. Everyone else in users reacted to a post that year
+authors = set()
+# The members left out before the posts were read, because they asked not to be featured
+left_out = set()
 total_hall_of_fame_posts = 0
 # The year's posts Discord did not hand over for a reason a later run may not meet, such as an outage
 posts_not_read = 0
@@ -59,6 +63,7 @@ class User:
 def initialize_users(connection, guild_id: int):
     for user_id in hall_of_fame_message_repo.find_members_for_guild(connection, guild_id):
         users[user_id] = User(user_id)
+        authors.add(user_id)
 
 
 def leave_out_members_who_are_gone(still_members):
@@ -99,8 +104,11 @@ async def process_message_reactions(message: discord.Message, connection):
             # included. Members who asked not to be featured are taken out of the fan lists when they are saved
             if user_id not in users_reacted:
                 users_reacted.append(user_id)
-            if user_id not in users:
+            if user_id in left_out:
                 continue
+            # A member who reacted gets a Wrapped of their own, whether or not they were ever featured
+            if user_id not in users:
+                users[user_id] = User(user_id)
 
             user_reactor = users[user_id]
 
@@ -437,6 +445,8 @@ async def main(guild_id: int, bot: commands.Bot, get_reaction_threshold: int, co
     # Wrapped runs server after server in one process. Without starting over, every member of the
     # servers done before would be saved again under this one, with their other servers' stats
     users.clear()
+    authors.clear()
+    left_out.clear()
     total_hall_of_fame_posts = 0
     posts_not_read = 0
     rankings = None
@@ -447,8 +457,11 @@ async def main(guild_id: int, bot: commands.Bot, get_reaction_threshold: int, co
     initialize_users(connection, guild_id)
     # A member who asked not to be featured is left out before anything is read from Discord, so their posts are
     # not fetched and their reactions are not counted. Asking while Wrapped runs is caught again below
-    for user_id in opt_out_repo.find_opted_out(connection, users):
+    # So is a member who deleted their data that year or since, whose reactions would otherwise bring them back
+    for user_id in (opt_out_repo.find_opted_out(connection, users)
+                    | hof_wrapped_repo.find_deleted_for_year(connection, version.WRAPPED_YEAR)):
         users.pop(user_id, None)
+        left_out.add(user_id)
     await process_hof_messages_from_db(guild, connection)
     # The bot was removed while the posts were read. Its posts are gone with the server, which says nothing
     # about the members, so nothing is saved rather than treating every one of them as having left
@@ -462,10 +475,12 @@ async def main(guild_id: int, bot: commands.Bot, get_reaction_threshold: int, co
         raise WrappedIncomplete(f"{posts_not_read} of the year's posts could not be read from Discord")
     # A member who deleted their data while the posts were read is left out. A member who asked not to be
     # featured keeps their earlier posts, but Wrapped records whose posts they reacted to, which is new data
-    # about them, so they are left out too. Checked after the posts were read, so asking while Wrapped runs
-    # counts
-    leave_out_members_who_are_gone(members_still_credited(connection, guild_id)
-                                   - opt_out_repo.find_opted_out(connection, users))
+    # about them, so they are left out too, whether they posted or only reacted. Checked after the posts were
+    # read, so asking while Wrapped runs counts
+    reactors = set(users) - authors
+    leave_out_members_who_are_gone((members_still_credited(connection, guild_id) | reactors)
+                                   - opt_out_repo.find_opted_out(connection, users)
+                                   - hof_wrapped_repo.find_deleted_for_year(connection, version.WRAPPED_YEAR))
 
     # Every member ever featured is read in, so a year without posts would still save a row for each of them,
     # all without a post. That year has no Wrapped, so nothing is saved and the server's is not announced.
@@ -565,7 +580,10 @@ def forget_members_who_deleted_meanwhile(connection, guild_id: int):
         # saved since are this server's alone and go the same way
         hof_wrapped_repo.delete_hof_wrapped_for_guild(connection, guild_id)
         return
-    for user_id in set(users) - members_still_credited(connection, guild_id):
+    # A member with a post is found by their posts' author changing, and anyone by the record of their deletion
+    deleted = ((set(users) & authors) - members_still_credited(connection, guild_id)) | (
+        set(users) & hof_wrapped_repo.find_deleted_for_year(connection, version.WRAPPED_YEAR))
+    for user_id in deleted:
         hof_wrapped_repo.delete_hof_wrapped_for_user_in_guild(connection, user_id, guild_id, version.WRAPPED_YEAR)
 
 def most_reacted_post(users) -> tuple[int, int, int] | None:

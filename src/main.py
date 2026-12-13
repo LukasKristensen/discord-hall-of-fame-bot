@@ -1455,6 +1455,7 @@ async def read_my_data_summary(user_id: int) -> dict:
                 "wrapped": hof_wrapped_repo.count_hof_wrapped_for_user(connection, user_id),
                 "hidden_since": global_profile_repo.hidden_since(connection, user_id),
                 "opted_out_since": opt_out_repo.opted_out_since(connection, user_id),
+                "deleted_since": hof_wrapped_repo.deleted_since(connection, user_id),
             }
 
 
@@ -1467,7 +1468,9 @@ async def read_my_data_document(user_id: int) -> dict:
             wrapped = hof_wrapped_repo.get_hof_wrapped_for_user(connection, user_id)
             hidden = global_profile_repo.is_hidden(connection, user_id)
             not_featured = opt_out_repo.is_opted_out(connection, user_id)
-    return commands.build_my_data_document(user_id, posts, standings, wrapped, hidden, not_featured)
+            deleted_at = hof_wrapped_repo.deleted_since(connection, user_id)
+    return commands.build_my_data_document(user_id, posts, standings, wrapped, hidden, not_featured,
+                                           data_deleted_at=deleted_at)
 
 
 async def delete_member_data(user_id: int) -> int:
@@ -1490,6 +1493,9 @@ async def delete_member_data(user_id: int) -> int:
             # deleting the statistics alone would undo itself overnight
             detached = hall_of_fame_message_repo.remove_author(connection, user_id, commit=False)
             server_user_repo.delete_server_users_for_user(connection, user_id, commit=False)
+            # Before the Wrapped rows, whose deletion takes the fan lists lock, so a Wrapped being saved either
+            # lands first and is deleted here, or waits and sees the record
+            hof_wrapped_repo.remember_deletion(connection, user_id, commit=False)
             hof_wrapped_repo.delete_hof_wrapped_for_user(connection, user_id, commit=False)
             global_profile_repo.delete_for_user(connection, user_id, commit=False)
             opt_out_repo.set_opted_out(connection, user_id, False, commit=False)

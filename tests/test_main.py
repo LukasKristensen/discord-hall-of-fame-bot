@@ -307,7 +307,7 @@ class SetupDatabasesTests(unittest.TestCase):
         main.setup_databases(connection)
 
         created = [query for query in connection.queries if "CREATE TABLE IF NOT EXISTS" in query]
-        self.assertEqual(10, len(created))
+        self.assertEqual(11, len(created))
 
     def test_creates_each_table_only_if_it_is_missing(self):
         """This runs on every start, so it must never drop or recreate a table that holds data."""

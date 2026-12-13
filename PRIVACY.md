@@ -1,6 +1,6 @@
 # Privacy Policy for Hall of Fame
 
-Effective date: 12 December 2026
+Effective date: 13 December 2026
 
 Hall of Fame is a Discord bot operated by Lukas Kristensen, Denmark, who is responsible for the data
 described here. Contact: githublukas@gmail.com, or the
@@ -28,11 +28,16 @@ described here. Contact: githublukas@gmail.com, or the
   their server out of everyone's totals in `/config`.
   Your Wrapped also shows where each of your Wrapped numbers that year (posts, reactions received and
   given, emojis, channels and the share of your messages featured) places you among every member counted
-  in these totals, as a top percentage, worked out from servers with at least ten members in their
-  Wrapped. Hidden totals are left out of it, and nobody's numbers are shown to anyone else.
-- **Hall of Fame Wrapped:** yearly statistics per member, including most-used channels and emojis,
-  which members react to each other's posts most often, and how many messages you sent in the server
-  that year, for your fame rate.
+  in these totals, as a top percentage. Hidden totals are left out of it, and nobody's numbers are shown
+  to anyone else.
+- **Hall of Fame Wrapped:** yearly statistics for each member with a message on the server's board or a
+  reaction on one of that year's posts, including most-used channels and emojis, which members react to
+  each other's posts most often, and, for members with a post that year, how many messages you sent in
+  the server, for your fame rate. Wrapped reads the reactions on that year's posts from Discord when it
+  is made each December.
+- **Deleted data:** when you delete your data on `/my_data`, your user ID is stored with the date, so
+  Wrapped does not build you again from your reactions, which stay on Discord. You are left out of
+  Wrapped for that year and the years before it. The record is deleted at the end of the year after.
 - **Not featured:** if you press "Stop featuring me" on `/my_data` (it is also offered right after you
   delete your data), your user ID is stored with the date, so the bot remembers not to repost or store
   new messages of yours. When someone else's reply to one of your messages reaches the board, it is
@@ -105,6 +110,7 @@ Nothing else is shared.
   at least a day apart, that the bot no longer has access to it.
 - Join and leave dates and monthly member counts are kept as anonymous server statistics.
 - Your choice to hide your totals across servers is kept until you show it again or delete your data.
+- The record that you deleted your data is kept until the end of the year after you deleted it.
 - Other data is kept while the bot is in the server, and deleted on request as described in section 6.
 - Deleting your data on `/my_data` immediately deletes your member statistics, Wrapped data and your
   choice to hide your totals, removes you from other members' Wrapped, and removes your user ID from
@@ -112,7 +118,8 @@ Nothing else is shared.
   channel as they are, since they belong to that server: they still show your name, avatar and message,
   and link to the original. Ask that server's admins to have one removed. Your choice not to be featured, if you made it, is
   deleted too, so messages of yours featured after that are stored again as usual, unless you press
-  "Stop featuring me", which is offered right after deleting.
+  "Stop featuring me", which is offered right after deleting. Your user ID is kept with the date you
+  deleted, so Wrapped does not build you again from your reactions (see section 1).
 
 ## 6. Your rights
 

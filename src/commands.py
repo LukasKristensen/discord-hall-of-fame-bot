@@ -656,7 +656,7 @@ def split_budget(refused_bytes: int) -> int:
 
 
 def build_my_data_document(user_id: int, posts: list, standings: list, wrapped: list, profile_hidden: bool,
-                           not_counted: bool = False) -> dict:
+                           not_counted: bool = False, data_deleted_at=None) -> dict:
     """
     Every row stored about a member, ready to be written as JSON.
 
@@ -668,6 +668,7 @@ def build_my_data_document(user_id: int, posts: list, standings: list, wrapped: 
     :param wrapped: Their Wrapped rows, from hof_wrapped
     :param profile_hidden: Whether they hid their totals across servers
     :param not_counted: Whether they asked not to be featured from now on
+    :param data_deleted_at: When they last deleted their data, kept so Wrapped leaves them out, or None
     :return: The document
     """
     export = {
@@ -677,6 +678,7 @@ def build_my_data_document(user_id: int, posts: list, standings: list, wrapped: 
                  + messages.PRIVACY_POLICY_URL,
         "global_profile_hidden": profile_hidden,
         "not_counted": not_counted,
+        "data_deleted_at": data_deleted_at.isoformat() if data_deleted_at else None,
         "featured_posts": posts,
         "server_statistics": standings,
         "wrapped": wrapped,
@@ -880,9 +882,14 @@ def has_stored_rows(summary: dict) -> bool:
     return bool(summary["posts"] or summary["servers"] or summary["wrapped"])
 
 
-def has_anything_stored(summary: dict) -> bool:
-    """Whether anything at all is stored about a member, their choice to hide totals or not be featured included"""
+def has_anything_to_delete(summary: dict) -> bool:
+    """Whether deleting would remove anything: stored rows, or the choice to hide totals or not be featured"""
     return bool(has_stored_rows(summary) or summary["hidden_since"] or summary["opted_out_since"])
+
+
+def has_anything_stored(summary: dict) -> bool:
+    """Whether anything at all is stored about a member, the record that they deleted their data included"""
+    return bool(has_anything_to_delete(summary) or summary.get("deleted_since"))
 
 
 def has_totals(summary: dict) -> bool:
@@ -912,7 +919,7 @@ def my_data_summary(summary: dict, note: str = None) -> str:
             posts=f"{summary['posts']:,}", posts_plural="" if summary["posts"] == 1 else "s",
             servers=f"{summary['servers']:,}", servers_plural="" if summary["servers"] == 1 else "s",
             wrapped=f"{summary['wrapped']:,}", wrapped_plural="y" if summary["wrapped"] == 1 else "ies"))
-    elif summary["hidden_since"] or summary["opted_out_since"]:
+    elif summary["hidden_since"] or summary["opted_out_since"] or summary.get("deleted_since"):
         lines.append(messages.MY_DATA_NOTHING_STORED)
     else:
         lines.append(messages.MY_DATA_NOTHING_AT_ALL)
@@ -931,6 +938,9 @@ def my_data_summary(summary: dict, note: str = None) -> str:
         if has_stored_rows(summary):
             not_featured += " " + messages.MY_DATA_EARLIER_KEPT
         lines.append(not_featured)
+    if summary.get("deleted_since"):
+        deleted = summary["deleted_since"]
+        lines.append(messages.MY_DATA_DELETED.format(since=discord_date(deleted), until=deleted.year + 1))
     lines.append(messages.MY_DATA_FOOTER)
     return "\n".join(lines)
 
@@ -992,7 +1002,7 @@ class MyDataView(discord.ui.View):
             self.add_item(self.totals_button)
         self.add_item(self.featuring_button)
         # Deleting removes everything stored, the member's two choices included
-        self.delete_button.disabled = not has_anything_stored(self.summary)
+        self.delete_button.disabled = not has_anything_to_delete(self.summary)
         self.add_item(self.delete_button)
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:

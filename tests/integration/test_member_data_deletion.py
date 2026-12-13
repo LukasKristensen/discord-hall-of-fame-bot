@@ -42,9 +42,10 @@ NOBODY = 999999999999999999
 SHARED, SECOND, OTHERS_ONLY, OPTED_OUT_SERVER = 9001, 9002, 9003, 9004
 GUILDS = (SHARED, SECOND, OTHERS_ONLY, OPTED_OUT_SERVER)
 
-# Every table that holds a member's user ID, and so has to be handled by deleting a member's data
+# Every table that holds a member's user ID, and so has to be handled by deleting a member's data.
+# wrapped_deleted_member is written by the deletion itself, so Wrapped does not build the member again
 TABLES_WITH_MEMBER_IDS = {"hall_of_fame_message", "server_user", "hof_wrapped", "hidden_global_profile",
-                          "opted_out_member"}
+                          "opted_out_member", "wrapped_deleted_member"}
 # Text columns of hof_wrapped that hold JSON, compared parsed so formatting does not matter
 WRAPPED_JSON_COLUMNS = ("most_used_channels", "most_used_emojis", "fan_of_users", "users_fans", "user_ranks")
 
@@ -161,6 +162,9 @@ class MemberDataDeletionTestCase(DatabaseTestCase):
                     for column in WRAPPED_JSON_COLUMNS:
                         if record[column] is not None:
                             record[column] = json.loads(record[column])
+                if table == "wrapped_deleted_member":
+                    # When is the clock's, so only who is compared
+                    record.pop("deleted_at")
                 rows.append(record)
             cursor.close()
             result[table] = in_order(rows)
@@ -183,6 +187,9 @@ class MemberDataDeletionTestCase(DatabaseTestCase):
         expected["hidden_global_profile"] = [row for row in expected["hidden_global_profile"]
                                              if row["user_id"] != user_id]
         expected["opted_out_member"] = [row for row in expected["opted_out_member"] if row["user_id"] != user_id]
+        # The one record a deletion keeps, so Wrapped does not build the member again from their reactions
+        expected["wrapped_deleted_member"] = [row for row in expected["wrapped_deleted_member"]
+                                              if row["user_id"] != user_id] + [{"user_id": user_id}]
         # Changing a value can change where a row sorts, so the order is worked out again
         return {table: in_order(rows) for table, rows in expected.items()}
 
@@ -348,12 +355,13 @@ class DeletionTests(MemberDataDeletionTestCase):
 
         self.assertEqual(before, global_profile_repo.get_global_profile(self.connection, OTHER))
 
-    async def test_deleting_a_member_with_no_data_changes_nothing(self):
+    async def test_deleting_a_member_with_no_data_changes_nothing_but_the_record_of_it(self):
+        """Their reactions on Discord would still bring them into Wrapped without it"""
         before = self.snapshot()
         detached = await main.delete_member_data(NOBODY)
 
         self.assertEqual(0, detached)
-        self.assertEqual(before, self.snapshot())
+        self.assertEqual(self.expected_after_deleting(before, NOBODY), self.snapshot())
 
     async def test_deleting_twice_changes_nothing_more(self):
         await main.delete_member_data(DELETED)
@@ -650,6 +658,7 @@ class OptOutGuardPerMethodTests(MemberDataDeletionTestCase):
         ("server_user_repo", "rebuild_user_stats_for_guild"),
         ("global_profile_repo", "set_hidden"),
         ("opt_out_repo", "set_opted_out"),
+        ("hof_wrapped_repo", "remember_deletion"),
     }
 
     def setUp(self):
@@ -706,6 +715,24 @@ class OptOutGuardPerMethodTests(MemberDataDeletionTestCase):
         credited = len(self.posts_by(OTHER))
 
         self.assertEqual(OTHER, self.store_capped(message_id, OTHER, credited))
+
+    # remember_deletion
+
+    def test_remembering_a_deletion_stores_only_who_and_when(self):
+        """Deleting is the member's own choice, so it is recorded whether or not they opted out"""
+        hof_wrapped_repo.remember_deletion(self.connection, NOBODY)
+
+        self.assertEqual({"user_id", "deleted_at"}, self.columns("wrapped_deleted_member"))
+        self.assertEqual([(NOBODY,)], self.rows("SELECT user_id FROM wrapped_deleted_member"))
+
+    def test_a_wrapped_saved_after_a_deletion_leaves_the_member_out(self):
+        hof_wrapped_repo.remember_deletion(self.connection, FAN)
+        self.save_wrapped(SHARED, FAN, {}, year=2026)
+        self.save_wrapped(SHARED, OTHER, {str(FAN): 2}, year=2026)
+
+        self.assertIsNone(self.wrapped_row(SHARED, FAN, year=2026))
+        _reactions, _fan_of_users, users_fans = self.wrapped_row(SHARED, OTHER, year=2026)
+        self.assertNotIn(str(FAN), json.loads(users_fans))
 
     # insert_hof_wrapped
 

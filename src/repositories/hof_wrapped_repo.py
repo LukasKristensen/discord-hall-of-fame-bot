@@ -26,8 +26,66 @@ def create_hof_wrapped_table(connection):
     # How many messages the member sent in the server that year, as Discord's message search counts them,
     # for the fame rate. Null for a Wrapped made before it existed, or when the search gave no answer
     cursor.execute("ALTER TABLE hof_wrapped ADD COLUMN IF NOT EXISTS messages_sent INTEGER")
+    # When a member last deleted their data. Their reactions stay on Discord without a date, so Wrapped leaves
+    # them out of every year up to and including the year they deleted, rather than build them again from those
+    # reactions. Kept until the end of the year after, when no Wrapped they could be in is still made
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS wrapped_deleted_member (
+            user_id BIGINT PRIMARY KEY,
+            deleted_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+        )
+    """)
     connection.commit()
     cursor.close()
+
+
+def remember_deletion(connection, user_id, commit: bool = True):
+    """
+    Record that a member deleted their data, so Wrapped does not build them again from their reactions on
+    Discord. Part of deleting their data, a choice the member makes about themselves
+    :param commit: False to leave the commit to the caller, as part of the deletion's transaction
+    """
+    cursor = connection.cursor()
+    cursor.execute("""
+        INSERT INTO wrapped_deleted_member (user_id) VALUES (%s)
+        ON CONFLICT (user_id) DO UPDATE SET deleted_at = CURRENT_TIMESTAMP
+    """, (user_id,))
+    cursor.close()
+    if commit:
+        connection.commit()
+
+
+def deleted_since(connection, user_id):
+    """When a member last deleted their data, for /my_data, or None when there is no record of it"""
+    cursor = connection.cursor()
+    cursor.execute("SELECT deleted_at FROM wrapped_deleted_member WHERE user_id = %s", (user_id,))
+    row = cursor.fetchone()
+    cursor.close()
+    return row[0] if row else None
+
+
+def find_deleted_for_year(connection, year) -> set:
+    """The members who deleted their data during the year or after it, and so are left out of its Wrapped"""
+    cursor = connection.cursor()
+    cursor.execute("SELECT user_id FROM wrapped_deleted_member WHERE deleted_at >= make_date(%s, 1, 1)", (year,))
+    deleted = {row[0] for row in cursor.fetchall()}
+    cursor.close()
+    return deleted
+
+
+def forget_old_deletions(connection) -> int:
+    """
+    Delete the records of deletions before last year. Wrapped for a year is made in its December, and those
+    members are left out only of Wrapped up to the year they deleted
+    :return: How many records were deleted
+    """
+    cursor = connection.cursor()
+    cursor.execute("DELETE FROM wrapped_deleted_member "
+                   "WHERE deleted_at < date_trunc('year', CURRENT_TIMESTAMP - INTERVAL '1 year')")
+    forgotten = cursor.rowcount
+    connection.commit()
+    cursor.close()
+    return forgotten
 
 # Taken by every transaction that writes a Wrapped row or takes a member out of the fan lists, so the two
 # never interleave. Without it, a Wrapped saved while a member opts out could read the opt-out list before
@@ -56,10 +114,16 @@ def insert_hof_wrapped(connection, guild_id, user_id, year, reaction_count, hof_
         SELECT %(guild_id)s, %(user_id)s, %(year)s, %(reaction_count)s, %(hof_message_posts)s,
                %(most_used_channels)s, %(most_used_emojis)s, %(most_reacted_post_message_id)s,
                %(most_reacted_post_channel_id)s, %(most_reacted_post_reaction_count)s,
-               (%(fan_of_users)s::jsonb - ARRAY(SELECT user_id::text FROM opted_out_member))::text,
-               (%(users_fans)s::jsonb - ARRAY(SELECT user_id::text FROM opted_out_member))::text,
+               (%(fan_of_users)s::jsonb - ARRAY(SELECT user_id::text FROM opted_out_member)
+                                        - ARRAY(SELECT user_id::text FROM wrapped_deleted_member
+                                                WHERE deleted_at >= make_date(%(year)s, 1, 1)))::text,
+               (%(users_fans)s::jsonb - ARRAY(SELECT user_id::text FROM opted_out_member)
+                                      - ARRAY(SELECT user_id::text FROM wrapped_deleted_member
+                                              WHERE deleted_at >= make_date(%(year)s, 1, 1)))::text,
                %(user_ranks)s, %(messages_sent)s
         WHERE NOT EXISTS (SELECT 1 FROM opted_out_member WHERE user_id = %(user_id)s)
+          AND NOT EXISTS (SELECT 1 FROM wrapped_deleted_member
+                          WHERE user_id = %(user_id)s AND deleted_at >= make_date(%(year)s, 1, 1))
         ON CONFLICT (guild_id, user_id, year) DO UPDATE SET
             reaction_count=EXCLUDED.reaction_count,
             hof_message_posts=EXCLUDED.hof_message_posts,
@@ -133,11 +197,6 @@ def count_wrapped_posts(connection, guild_id, year) -> int:
     return int(row[0]) if row else 0
 
 
-# A server with fewer members in its Wrapped than this is left out of the totals across servers, so a server made
-# for one person cannot lift a member's place among everyone on Hall of Fame
-GLOBAL_MIN_SERVER_MEMBERS = 10
-
-
 def _json_object(column: str) -> str:
     """A Wrapped column holding a JSON object, as jsonb, or an empty object when it holds anything else"""
     return f"(CASE WHEN hof_wrapped.{column} LIKE '{{%%' THEN hof_wrapped.{column}::jsonb ELSE '{{}}'::jsonb END)"
@@ -156,8 +215,8 @@ GLOBAL_FIELDS = {
 }
 
 # Each member's numbers, added up from the Wrapped rows that count across servers: servers whose admins count them in
-# totals across servers and with enough members in their Wrapped, and members who neither asked not to be featured
-# nor hid their totals across servers. MEMBER narrows it to one member
+# totals across servers, and members who neither asked not to be featured nor hid their totals across servers.
+# MEMBER narrows it to one member
 _GLOBAL_TOTALS = f"""
     SELECT {", ".join(f"COALESCE(SUM({field}), 0)" for field in GLOBAL_FIELDS)}
     FROM (
@@ -166,8 +225,6 @@ _GLOBAL_TOTALS = f"""
         JOIN server_configs ON server_configs.guild_id = hof_wrapped.guild_id
          AND COALESCE(server_configs.count_in_global_profiles, TRUE)
         WHERE hof_wrapped.year = %(year)s MEMBER
-          AND hof_wrapped.guild_id IN (SELECT guild_id FROM hof_wrapped WHERE year = %(year)s
-                                       GROUP BY guild_id HAVING COUNT(*) >= %(min_members)s)
           AND NOT EXISTS (SELECT 1 FROM opted_out_member WHERE opted_out_member.user_id = hof_wrapped.user_id)
           AND NOT EXISTS (SELECT 1 FROM hidden_global_profile
                           WHERE hidden_global_profile.user_id = hof_wrapped.user_id)
@@ -182,8 +239,7 @@ def get_global_wrapped_totals(connection, year) -> list[tuple[int, ...]]:
     :return: One tuple a member, in the order of GLOBAL_FIELDS
     """
     cursor = connection.cursor()
-    cursor.execute(_GLOBAL_TOTALS.replace("MEMBER", "") + " GROUP BY counted.user_id",
-                   {"year": year, "min_members": GLOBAL_MIN_SERVER_MEMBERS})
+    cursor.execute(_GLOBAL_TOTALS.replace("MEMBER", "") + " GROUP BY counted.user_id", {"year": year})
     totals = [tuple(int(value) for value in row) for row in cursor.fetchall()]
     cursor.close()
     return totals
@@ -193,7 +249,7 @@ def get_member_global_wrapped(connection, user_id, year) -> dict:
     """One member's Wrapped numbers in a year added up across the servers that count, all 0 when none count"""
     cursor = connection.cursor()
     cursor.execute(_GLOBAL_TOTALS.replace("MEMBER", "AND hof_wrapped.user_id = %(user_id)s"),
-                   {"year": year, "min_members": GLOBAL_MIN_SERVER_MEMBERS, "user_id": user_id})
+                   {"year": year, "user_id": user_id})
     row = cursor.fetchone() or ()
     cursor.close()
     return {field: int(row[index]) if index < len(row) and row[index] is not None else 0
