@@ -44,13 +44,24 @@ back before each Discord call, so each one holds a connection for milliseconds, 
 Run both. A change that helps one can hurt the other.
 
 **`--slow-server-latency`** makes every Discord call in the first server take that long, as if Discord
-were rate-limiting it. A reaction used to keep its connection while it waited, and the slow server took
-every connection (8 December 2026). It now holds none while Discord makes it wait, so other servers lose
+were rate-limiting it. A reaction holds no connection while Discord makes it wait, so other servers lose
 nothing whatever the share. The share of reactions each server may have in flight
-(`reaction_connections_per_server` in `main.py`, or `--server-share` here) stays as a safety net, and is
-now what drops the slow server's own reactions when they wait longer than `--connection-timeout` behind
-it. Pass a large `--server-share`, such as 1000, to see the bot without it. Note that `storm` puts every
-hot message in that first server, so the share also caps how fast one very busy server is served.
+(`reaction_connections_per_server` in `main.py`, or `--server-share` here) is a safety net: it drops the
+slow server's own reactions when they wait longer than `--connection-timeout` behind it. Pass a large
+`--server-share`, such as 1000, to run without it. Note that `storm` puts every hot message in that first
+server, so the share also caps how fast one very busy server is served. The slow server's own stale or
+missing posts are shown apart (`slow server, stale/missed`) rather than failing the run.
+
+**`--rate-limit-wait`** is the longest the bot sleeps for one rate limit (`max_ratelimit_timeout`,
+`discord_rate_limit_wait_seconds` in `main.py`, 30 seconds). A round trip slower than that fails at
+once with `discord.RateLimited`, as discord.py does, and the reaction is dropped and logged once for the
+server. Set it below `--slow-server-latency` to see that, and to `0` to have the bot sleep out every rate
+limit, however long:
+
+```
+python tests/stress/reaction_storm.py --scenario spread --events 600 --slow-server-latency 1.5 --connection-timeout 1 --rate-limit-wait 0
+python tests/stress/reaction_storm.py --scenario spread --events 600 --slow-server-latency 1.5 --connection-timeout 1 --rate-limit-wait 1
+```
 
 ### What it checks
 

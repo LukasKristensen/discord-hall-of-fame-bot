@@ -266,7 +266,7 @@ class PostHallOfFameMessageTests(PostingTestCase):
             checked.append(post)
             return False
 
-        self.patch(utils, "take_down_flagged_post", take_down)
+        self.patch(utils, "check_post_for_flagged_media", take_down)
         await self.post()
 
         self.assertEqual(self.target_channel.sent, checked)
