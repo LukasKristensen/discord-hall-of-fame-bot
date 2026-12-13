@@ -423,16 +423,24 @@ def best_post_media(message) -> discord.MediaGalleryItem | None:
     return items[0] if items else None
 
 
-def best_post_picture(message) -> discord.ui.Thumbnail | None:
-    """
-    The best post's picture as a thumbnail beside its brightest moment. None for a video, which a thumbnail
-    cannot play and the card shows full width instead, and wherever best_post_media leaves the media out
-    """
+def best_post_image(message) -> discord.MediaGalleryItem | None:
+    """The best post's picture. None for a video, and wherever best_post_media leaves the media out"""
     item = best_post_media(message)
     if item is None:
         return None
     first = next(attachment for attachment in message.attachments if board_post.is_media_attachment(attachment))
     if board_post.is_video_attachment(first):
+        return None
+    return item
+
+
+def best_post_picture(message) -> discord.ui.Thumbnail | None:
+    """
+    The best post's picture as a thumbnail beside its brightest moment. None for a video, which a thumbnail
+    cannot play and the card shows full width instead, and wherever best_post_media leaves the media out
+    """
+    item = best_post_image(message)
+    if item is None:
         return None
     return discord.ui.Thumbnail(item.media.url, spoiler=item.spoiler)
 
@@ -449,11 +457,16 @@ def best_post_quote(message) -> str:
 
 async def fetch_best_post(guild, summary: Summary):
     """The best post itself, for its picture. None when it is gone or out of reach"""
-    channel = guild.get_channel(summary.best_post_channel_id) if summary.best_post_channel_id else None
-    if channel is None or not summary.best_post_message_id:
+    return await fetch_post(guild, summary.best_post_channel_id, summary.best_post_message_id)
+
+
+async def fetch_post(guild, channel_id: int | None, message_id: int | None):
+    """A post's message, read from Discord. None when it is gone or out of reach"""
+    channel = guild.get_channel(channel_id) if channel_id else None
+    if channel is None or not message_id:
         return None
     try:
-        return await channel.fetch_message(summary.best_post_message_id)
+        return await channel.fetch_message(message_id)
     except discord.HTTPException:
         return None
 
@@ -595,7 +608,7 @@ def number_chips(summary: Summary, walk: Walk) -> list[tuple[str, str]]:
 
 
 def number_notes(summary: Summary, walk: Walk) -> list[str]:
-    """What the chips are compared with: last year's posts and rank, and what the time to the board is"""
+    """What the chips are compared with: last year's posts and rank"""
     last_year = summary.year - 1
     notes = []
     if walk.last_year_posts is not None:
@@ -613,9 +626,6 @@ def number_notes(summary: Summary, walk: Walk) -> list[str]:
                                      year=last_year))
     elif change == 0:
         notes.append(messages.WRAPPED_NOTE_SAME_RANK.format(year=last_year))
-    speed = typical_minutes_to_board(walk.posts, summary.year)
-    if speed is not None:
-        notes.append(messages.WRAPPED_NOTE_WAIT.format(time=duration_text(speed, short=True)))
     return notes
 
 
@@ -644,16 +654,21 @@ def people_lines(summary: Summary, name: str) -> list[str]:
     """The member's fans and the members they were a fan of, as bar charts"""
     lines = []
     if summary.top_fans:
-        lines += [messages.WRAPPED_WALK_FANS, *bar_lines(summary.top_fans)]
+        lines += [messages.WRAPPED_WALK_FANS, messages.WRAPPED_WALK_FANS_NOTE.format(name=name),
+                  *bar_lines(summary.top_fans)]
         if summary.loyal_fans:
-            lines.append(messages.WRAPPED_WALK_LOYAL.format(count=summary.loyal_fans))
+            fans = "1 fan" if summary.loyal_fans == 1 else f"{summary.loyal_fans:,} fans"
+            lines.append(messages.WRAPPED_WALK_LOYAL.format(count=fans, name=name))
     if summary.fans_of:
         if lines:
             lines.append("")
-        lines += [messages.WRAPPED_WALK_FAN_OF.format(name=name), *bar_lines(summary.fans_of)]
+        lines += [messages.WRAPPED_WALK_FAN_OF.format(name=name), messages.WRAPPED_WALK_FAN_OF_NOTE.format(name=name),
+                  *bar_lines(summary.fans_of)]
         if summary.co_star:
             member, received, given = summary.co_star
-            lines.append(messages.WRAPPED_WALK_CO_STAR.format(member=f"<@{member}>", received=received, given=given))
+            lines.append(messages.WRAPPED_WALK_CO_STAR.format(
+                member=f"<@{member}>", received=received, reactions="reaction" if received == 1 else "reactions",
+                given=given, name=name))
     return lines
 
 

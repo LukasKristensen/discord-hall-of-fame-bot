@@ -249,7 +249,7 @@ class WalkCardTests(unittest.TestCase):
         self.assertIn(f"# {wrapped_card.STAR} Mia", text)
         self.assertNotIn("star laid", text)
         self.assertIn(messages.WRAPPED_WALK_FANS, text)
-        self.assertIn("`6` posts  `30` received  `12` given", text)
+        self.assertIn("`6` posts featured  `30` reactions received  `12` reactions given", text)
         self.assertNotIn(messages.WRAPPED_WALK_LIGHTS, text)
 
     def test_an_unranked_member_has_no_star_number(self):
@@ -287,24 +287,32 @@ class WalkCardTests(unittest.TestCase):
         text = texts(self.card(walk()))
 
         self.assertIn(messages.WRAPPED_NUMBERS_HEADING + "\n"
-                      "`6` posts  `30` received  `12` given\n"
-                      "`6.0%` of the board  `47 min` to the board  `▲ 5` ranks\n"
-                      "-# 2 more posts than 2025 · up 5 ranks since 2025 · 47 min is a typical post's wait", text)
+                      "`6` posts featured  `30` reactions received  `12` reactions given\n"
+                      "`6.0%` of the server's featured posts  `47 min` typical time to get featured  "
+                      "`▲ 5` ranks since last year\n"
+                      "-# 2 more posts than 2025 · up 5 ranks since 2025", text)
 
-    def test_fans_and_the_stars_they_visited_as_bar_charts(self):
+    def test_biggest_fans_and_favourites_as_bar_charts(self):
         text = texts(self.card(walk()))
 
-        self.assertIn(messages.WRAPPED_WALK_FANS + "\n"
+        self.assertIn("### Biggest fans\n"
+                      "-# who reacted most to Mia's posts\n"
                       f"`▰▰▰▰▰▰▰▰▰▰` 20 <@{FAN_ID}>\n"
                       "`▰▰▰▰▰▱▱▱▱▱` 10 <@91>\n"
-                      + messages.WRAPPED_WALK_LOYAL.format(count=2) + "\n\n"
-                      + messages.WRAPPED_WALK_FAN_OF.format(name="Mia") + "\n"
+                      "-# 2 fans reacted to 3 or more of Mia's posts\n\n"
+                      "### Mia's favourites\n"
+                      "-# whose posts Mia reacted to most\n"
                       "`▰▰▰▰▰▰▰▰▰▰` 5 <@90>", text)
+
+    def test_one_fan_who_came_back(self):
+        text = texts(self.card(walk(), users_fans=json.dumps({"90": 7, "91": 1})))
+
+        self.assertIn("-# 1 fan reacted to 3 or more of Mia's posts", text)
 
     def test_names_a_co_star(self):
         text = texts(self.card(walk(), users_fans=json.dumps({"90": 7}), fan_of_users=json.dumps({"90": 5})))
 
-        self.assertIn(messages.WRAPPED_WALK_CO_STAR.format(member="<@90>", received=7, given=5), text)
+        self.assertIn("-# <@90> is a mutual fan: 7 reactions to Mia, 5 back", text)
 
     def test_places_and_emojis(self):
         text = texts(self.card(walk()))
@@ -475,16 +483,17 @@ class NumberChipTests(unittest.TestCase):
         return wrapped_card.number_notes(summary(**overrides), walk_value)
 
     def test_every_chip_with_a_full_walk(self):
-        self.assertEqual({"posts": "6", "received": "30", "given": "12", "of the board": "6.0%",
-                          "to the board": "47 min", "ranks": "▲ 5"}, self.chips(walk()))
+        self.assertEqual({"posts featured": "6", "reactions received": "30", "reactions given": "12",
+                          "of the server's featured posts": "6.0%", "typical time to get featured": "47 min",
+                          "ranks since last year": "▲ 5"}, self.chips(walk()))
 
     def test_only_the_wrapped_without_a_walk(self):
-        self.assertEqual({"posts": "6", "received": "30", "given": "12"}, self.chips())
+        self.assertEqual({"posts featured": "6", "reactions received": "30", "reactions given": "12"}, self.chips())
 
     def test_a_rank_lost_since_last_year(self):
         ranks = json.dumps({"hallOfFameMessagePosts": 4})
 
-        self.assertEqual("▼ 3", self.chips(walk(last_year_rank=1), user_ranks=ranks)["ranks"])
+        self.assertEqual("▼ 3", self.chips(walk(last_year_rank=1), user_ranks=ranks)["ranks since last year"])
         self.assertIn("down 3 ranks since 2025", self.notes(walk(last_year_rank=1), user_ranks=ranks))
 
     def test_fewer_posts_than_last_year(self):

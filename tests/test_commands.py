@@ -712,8 +712,62 @@ def server_wrapped_row():
             "most_reacted_post_channel_id": 5, "most_reacted_post_message_id": 6}
 
 
+def best_post_message(content="What a goal\nsecond line", nsfw=False, spoiler=False, content_type="image/png"):
+    attachment = types.SimpleNamespace(url="https://cdn.example/cat.png", content_type=content_type,
+                                       is_spoiler=lambda: spoiler, flags=discord.AttachmentFlags._from_value(0))
+    return types.SimpleNamespace(content=content, attachments=[attachment], embeds=[],
+                                 channel=types.SimpleNamespace(is_nsfw=lambda: nsfw))
+
+
 class ServerWrappedEmbedTests(unittest.TestCase):
     """The card posted on every board in December, and what /server_hof_wrapped answers with."""
+
+    JUMP = "[Jump to post](https://discord.com/channels/1/5/6) (9 reactions)"
+
+    def test_ends_on_the_most_reacted_post_with_its_words_and_picture(self):
+        embed = hof_wrapped.create_server_embed(wrapped_guild(), [server_wrapped_row()], best_post_message())
+
+        last = embed.fields[-1]
+        self.assertEqual("🔥 Most Reacted HOF Post", last.name)
+        self.assertEqual(f"> What a goal\n> second line\n{self.JUMP}", last.value)
+        self.assertEqual("https://cdn.example/cat.png", embed.image.url)
+        self.assertIn(command_refs.HOF_WRAPPED, embed.fields[-2].value)
+
+    def test_only_the_link_without_the_post(self):
+        """Gone, out of reach, or /server_hof_wrapped could not read it"""
+        embed = hof_wrapped.create_server_embed(wrapped_guild(), [server_wrapped_row()])
+
+        self.assertEqual(self.JUMP, embed.fields[-1].value)
+        self.assertIsNone(embed.image.url)
+
+    def test_neither_words_nor_picture_from_an_age_restricted_channel(self):
+        embed = hof_wrapped.create_server_embed(wrapped_guild(), [server_wrapped_row()], best_post_message(nsfw=True))
+
+        self.assertEqual(self.JUMP, embed.fields[-1].value)
+        self.assertIsNone(embed.image.url)
+
+    def test_no_picture_behind_a_spoiler_or_from_a_video(self):
+        """An embed cannot hide a picture behind a spoiler, and cannot play a video"""
+        for message in (best_post_message(spoiler=True), best_post_message(content_type="video/mp4")):
+            with self.subTest(message.attachments[0].content_type):
+                embed = hof_wrapped.create_server_embed(wrapped_guild(), [server_wrapped_row()], message)
+                self.assertIsNone(embed.image.url)
+                self.assertIn("> What a goal", embed.fields[-1].value)
+
+    def test_a_post_without_words_shows_its_picture_and_link(self):
+        embed = hof_wrapped.create_server_embed(wrapped_guild(), [server_wrapped_row()], best_post_message(content=""))
+
+        self.assertEqual(self.JUMP, embed.fields[-1].value)
+        self.assertEqual("https://cdn.example/cat.png", embed.image.url)
+
+    def test_the_post_with_the_most_reactions_of_any_member(self):
+        rows = [server_wrapped_row(), {**server_wrapped_row(), "user_id": 78, "most_reacted_post_reaction_count": 14,
+                                       "most_reacted_post_channel_id": 7, "most_reacted_post_message_id": 8},
+                {**server_wrapped_row(), "user_id": 79, "most_reacted_post_reaction_count": 30,
+                 "most_reacted_post_channel_id": None}]
+
+        self.assertEqual((7, 8, 14), hof_wrapped.most_reacted_post(rows))
+        self.assertIsNone(hof_wrapped.most_reacted_post([{**server_wrapped_row(), "most_reacted_post_reaction_count": 0}]))
 
     def test_footer_carries_the_brand_and_the_invite_ask(self):
         embed = hof_wrapped.create_server_embed(wrapped_guild(), [server_wrapped_row()])
@@ -759,13 +813,22 @@ class PostServerWrappedTests(unittest.IsolatedAsyncioTestCase):
         board = Board()
         guild = wrapped_guild()
         guild.get_channel = lambda _channel_id: board
+        fetched = []
+
+        async def fetch_post(_guild, channel_id, message_id):
+            fetched.append((channel_id, message_id))
+            return best_post_message()
+
         with mock.patch.object(hof_wrapped.hof_wrapped_repo, "get_all_hof_wrapped_for_guild",
                                return_value=[server_wrapped_row()]), \
-                mock.patch.object(hof_wrapped.server_config_repo, "get_parameter_value", return_value=10):
+                mock.patch.object(hof_wrapped.server_config_repo, "get_parameter_value", return_value=10), \
+                mock.patch.object(hof_wrapped.wrapped_card, "fetch_post", fetch_post):
             await hof_wrapped.post_server_wrapped_embed(guild, connection=None)
 
         self.assertEqual(1, len(sent))
         embed, view = sent[0]
+        self.assertEqual([(5, 6)], fetched, "the most reacted post is read for its words and picture")
+        self.assertEqual("https://cdn.example/cat.png", embed.image.url)
         self.assertEqual(messages.SERVER_WRAPPED_FOOTER, embed.footer.text)
         self.assertEqual(link_buttons(commands.build_server_wrapped_view()), link_buttons(view))
 

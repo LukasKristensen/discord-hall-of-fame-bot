@@ -15,6 +15,7 @@ from enums import command_refs
 from translations import messages
 # Named apart from discord.ext.commands, which this module also uses for the Bot in its manual run
 import commands as commands_module
+import wrapped_card
 
 users = {}
 total_hall_of_fame_posts = 0
@@ -559,7 +560,41 @@ def forget_members_who_deleted_meanwhile(connection, guild_id: int):
     for user_id in set(users) - members_still_credited(connection, guild_id):
         hof_wrapped_repo.delete_hof_wrapped_for_user_in_guild(connection, user_id, guild_id, version.WRAPPED_YEAR)
 
-def create_server_embed(guild, users):
+def most_reacted_post(users) -> tuple[int, int, int] | None:
+    """The server's post with the most reactions that year: its channel, message and reactions. None without one"""
+    best = None
+    for user in users:
+        count = user.get('most_reacted_post_reaction_count', 0)
+        channel_id = user.get('most_reacted_post_channel_id')
+        message_id = user.get('most_reacted_post_message_id')
+        if count and channel_id and message_id and (best is None or count > best[2]):
+            best = (channel_id, message_id, count)
+    return best
+
+
+async def fetch_most_reacted_post(guild, users):
+    """The server's most reacted post itself, for its words and picture. None when it is gone or out of reach"""
+    best = most_reacted_post(users)
+    if best is None:
+        return None
+    return await wrapped_card.fetch_post(guild, best[0], best[1])
+
+
+def most_reacted_post_text(post, jump_url: str, count: int) -> str:
+    """The post's words quoted, cut short and left out where the card leaves them out, then the jump link"""
+    quote = wrapped_card.best_post_quote(post)
+    link = f"[Jump to post]({jump_url}) ({count} reactions)"
+    if not quote:
+        return link
+    return "\n".join(f"> {line}" for line in quote.splitlines()) + f"\n{link}"
+
+
+def create_server_embed(guild, users, post=None):
+    """
+    The server's Wrapped, ending on its most reacted post: its words and its picture at the bottom, when the post
+    was read from Discord
+    :param post: The most reacted post's message, from fetch_most_reacted_post, None to show only its link
+    """
     user_list = list(users)
 
     # Aggregate totals
@@ -579,17 +614,7 @@ def create_server_embed(guild, users):
 
     # Aggregate most used emojis
     emoji_counts = {}
-    most_reacted_post = None
-    max_reactions = 0
     for user in user_list:
-        count = user.get('most_reacted_post_reaction_count', 0)
-        channel_id = user.get('most_reacted_post_channel_id')
-        message_id = user.get('most_reacted_post_message_id')
-
-        if count and count > max_reactions and channel_id and message_id:
-            max_reactions = count
-            most_reacted_post = (channel_id, message_id, count)
-
         emojis = user.get('most_used_emojis', '{}') if isinstance(user, dict) else user.mostUsedEmojis
         if isinstance(emojis, str):
             emojis = json.loads(emojis)
@@ -653,20 +678,25 @@ def create_server_embed(guild, users):
         inline=False
     )
 
-    if most_reacted_post:
-        channel_id, message_id, count = most_reacted_post
-        jump_url = f"https://discord.com/channels/{guild.id}/{channel_id}/{message_id}"
-        embed.add_field(
-            name="🔥 Most Reacted HOF Post",
-            value=f"[Jump to post]({jump_url}) ({count} reactions)",
-            inline=False
-        )
-
     embed.add_field(
         name="🔔 Get Your Own Hall Of Fame Wrapped!",
         value=f"Use the command {command_refs.HOF_WRAPPED} to get your personal Hall Of Fame Wrapped summary!",
         inline=False
     )
+
+    best = most_reacted_post(user_list)
+    if best:
+        channel_id, message_id, count = best
+        jump_url = f"https://discord.com/channels/{guild.id}/{channel_id}/{message_id}"
+        embed.add_field(
+            name="🔥 Most Reacted HOF Post",
+            value=most_reacted_post_text(post, jump_url, count),
+            inline=False
+        )
+        # An embed cannot hide a picture behind a spoiler, so a spoilered one is left out
+        image = wrapped_card.best_post_image(post)
+        if image is not None and not image.spoiler:
+            embed.set_image(url=image.media.url)
     # The global avatar rather than a server's custom bot profile, the same logo as on board posts
     avatar = getattr(getattr(guild, "me", None), "avatar", None)
     embed.set_footer(text=messages.SERVER_WRAPPED_FOOTER, icon_url=avatar.url if avatar else None)
@@ -678,7 +708,8 @@ async def post_server_wrapped_embed(guild, connection):
         return
 
     hof_wrapped_data = hof_wrapped_repo.get_all_hof_wrapped_for_guild(connection, guild.id, version.WRAPPED_YEAR)
-    embed = create_server_embed(guild, hof_wrapped_data)
+    post = await fetch_most_reacted_post(guild, hof_wrapped_data)
+    embed = create_server_embed(guild, hof_wrapped_data, post)
 
     # hall of fame channel
     hall_of_fame_channel_id = server_config_repo.get_parameter_value(connection, guild.id, "hall_of_fame_channel_id")
