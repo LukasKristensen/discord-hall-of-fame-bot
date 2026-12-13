@@ -151,7 +151,7 @@ async def on_raw_reaction(message: discord.RawReactionActionEvent, bot: discord.
         # board, and to discard every error reading "object has no attribute" outright, which is
         # every AttributeError there is: a bug in the posting path left no trace at all. Repeats are
         # collapsed per server, so one message failing over and over cannot flood the log
-        await utils.logging(bot, f"Error in reaction event: {e}", message.guild_id,
+        await utils.logging(bot, f"Error in reaction event: {utils.describe_error(e)}", message.guild_id,
                             validate_for_duplicates=True)
 
 
@@ -287,7 +287,8 @@ async def daily_task(bot, connection, server_classes, dev_testing, borrow_connec
             await utils.logging(bot, f"Discord rate-limited the leaderboard update for server "
                                      f"{server_class.guild_id}, so it is tried again tomorrow", server_class.guild_id)
             return
-        await utils.logging(bot, f"Error updating leaderboard for server {server_class.guild_id}: {error}")
+        await utils.logging(bot, f"Error updating leaderboard for server {server_class.guild_id}: "
+                                 f"{utils.describe_error(error)}")
 
     leaderboards = await concurrency.run_in_batches(
         due_for_leaderboard,
@@ -488,7 +489,7 @@ async def check_write_permissions_to_hall_of_fame_channel(bot: discord.Client, s
 
     async def report_permission_failure(server_class, error):
         await utils.logging(bot, f"Error checking Hall of Fame channel permissions for server "
-                                 f"{server_class.guild_id}: {error}", server_class.guild_id)
+                                 f"{server_class.guild_id}: {utils.describe_error(error)}", server_class.guild_id)
 
     await concurrency.run_in_batches(
         list(server_classes.values()),

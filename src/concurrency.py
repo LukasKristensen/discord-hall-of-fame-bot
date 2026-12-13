@@ -1,4 +1,5 @@
 import asyncio
+import time
 from contextlib import asynccontextmanager
 
 
@@ -48,8 +49,85 @@ class ConnectionWaitTimeout(asyncio.TimeoutError):
     """
     Raised when a caller waited too long for a database connection. Its own type, so a handler can
     tell it apart from a timeout inside its own work, and skip logging what the wait has already
-    reported. Still an asyncio.TimeoutError, so callers that catch one keep working
+    reported. It is also an asyncio.TimeoutError, so a caller that catches one catches this too
     """
+
+
+class DropReport:
+    """
+    Counts events dropped for one reason and reports how many at most once per window.
+
+    The log collapses repeats of the same line, so a line carrying a count would be logged on every
+    drop, and a line without one says nothing about how many there are. This sends the first drop
+    at once, then holds later ones until the window has passed and sends them as a single count.
+    A drop held back is still sent when its window ends, so the last drops of a burst are reported
+    without waiting for another drop.
+    """
+
+    def __init__(self, window_seconds: float, report, clock=time.monotonic):
+        """
+        :param window_seconds: The least time between two reports
+        :param report: Awaited with the number dropped since the last report
+        :param clock: Where the time comes from, replaced in tests
+        """
+        self.window_seconds = window_seconds
+        self._report = report
+        self._clock = clock
+        self._pending = 0
+        self._last_reported = None
+        self._flush_task = None
+
+    @property
+    def pending(self) -> int:
+        """
+        :return: The drops counted but not reported yet
+        """
+        return self._pending
+
+    async def drop(self):
+        """
+        Count one dropped event, and report it now if the last report is a window ago
+        """
+        self._pending += 1
+        now = self._clock()
+        if self._last_reported is None or now - self._last_reported >= self.window_seconds:
+            # A report still waiting from the last window is covered by this one. Left running, it would
+            # wake and send whatever dropped next, less than a window after this
+            if self._flush_task is not None and not self._flush_task.done():
+                self._flush_task.cancel()
+            self._flush_task = None
+            await self._send()
+        elif self._flush_task is None or self._flush_task.done():
+            # A task that is done without having run to the end belongs to an event loop that has stopped
+            delay = self._last_reported + self.window_seconds - now
+            self._flush_task = asyncio.create_task(self._flush_later(delay))
+
+    async def _send(self):
+        count, self._pending = self._pending, 0
+        self._last_reported = self._clock()
+        try:
+            await self._report(count)
+        except asyncio.CancelledError:
+            # Cancelled mid-report, by the loop shutting down or the caller's own task, so the count is
+            # kept for the next report. drop() never cancels a report already sending: _flush_later
+            # lets go of _flush_task before it sends
+            self._pending += count
+            raise
+        except Exception:
+            # The count rides along with the next report rather than being lost. Nor is it raised: the
+            # caller is already failing for the drop itself, and that is the error it should see
+            self._pending += count
+
+    async def _flush_later(self, delay: float):
+        await asyncio.sleep(delay)
+        # A report sent while this slept moves the deadline on, so the window is checked again
+        remaining = self._last_reported + self.window_seconds - self._clock()
+        while remaining > 0:
+            await asyncio.sleep(remaining)
+            remaining = self._last_reported + self.window_seconds - self._clock()
+        self._flush_task = None
+        if self._pending:
+            await self._send()
 
 
 class SlotWaitTimeout(Exception):

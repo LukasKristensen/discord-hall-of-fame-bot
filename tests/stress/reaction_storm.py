@@ -24,8 +24,10 @@ Exit code is non-zero when a run breaks one of the invariants it checks.
 
 import argparse
 import asyncio
+import contextvars
 import os
 import random
+import re
 import statistics
 import sys
 import time
@@ -44,6 +46,11 @@ import discord  # noqa: E402
 import utils  # noqa: E402
 from classes.server_class import Server  # noqa: E402
 from enums import calculation_method_type  # noqa: E402
+
+
+# The server whose reaction is being handled, per task. The page about events dropped waiting for a
+# connection names no server, and the per-server drop count needs one
+current_server = contextvars.ContextVar("current_server", default=None)
 
 
 class PoolExhausted(Exception):
@@ -432,6 +439,11 @@ class Harness:
             elif "behind this server's other reactions" in text:
                 self.errors["waited behind its own server's share"] += 1
                 self.dropped_by_server[server_id] += 1
+            elif "for a database connection gave up" in text:
+                # One page per window carries how many gave up, and the handler logs nothing more
+                dropped = int(re.search(r"(\d+) waits? for a database connection gave up", text).group(1))
+                self.errors["waited for a database connection"] += dropped
+                self.dropped_by_server[server_id or current_server.get()] += dropped
             elif "Error in" in text or "Database error" in text:
                 self.errors[text.split(":")[0][:60]] += 1
                 self.dropped_by_server[server_id] += 1
@@ -457,6 +469,7 @@ class Harness:
             (utils, "hall_of_fame_message_repo", utils.hall_of_fame_message_repo),
             (events, "hall_of_fame_message_repo", events.hall_of_fame_message_repo),
             (utils, "opt_out_repo", utils.opt_out_repo),
+            (main, "connection_drops", main.connection_drops),
         ]
         utils.logging = record_log
         utils.create_embed = build_embed
@@ -476,6 +489,8 @@ class Harness:
         # the queue in front of the pool, not just the pool
         main.connection_slots = asyncio.Semaphore(self.options.pool_size)
         main.connection_wait_timeout_seconds = self.options.connection_timeout
+        # Reported on every drop rather than once per window, so each lands on the server it came from
+        main.connection_drops = concurrency.DropReport(0, main.report_connection_drops)
 
     def restore(self):
         for module, name, original in self.patched:
@@ -505,6 +520,7 @@ class Harness:
             message.remove_reactor(user_id)
 
         payload = Payload(message.guild.id, message.channel.id, message.id, user_id)
+        current_server.set(message.guild.id)
         self.queue_depth[message.id] += 1
         self.peak_queue_depth[message.id] = max(self.peak_queue_depth[message.id],
                                                 self.queue_depth[message.id])

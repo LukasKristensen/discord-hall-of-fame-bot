@@ -305,6 +305,24 @@ async def update_setting(interaction: discord.Interaction, parameter: str, value
 def plural(count: int) -> str:
     return "" if count == 1 else "s"
 
+
+async def report_connection_drops(count: int):
+    """
+    Page about waits for a database connection that gave up, with how many since the last page. Every
+    caller of get_db_connection is counted, so it covers commands, startup and daily work as well as
+    reactions
+    :param count: How many callers gave up waiting since the last report
+    """
+    await utils.logging(bot, f"{count} wait{plural(count)} for a database connection gave up after "
+                             f"{connection_wait_timeout_seconds} seconds since this was last logged, so that many "
+                             f"reactions, commands or other tasks were not handled", log_level=log_type.CRITICAL)
+
+
+# Every caller that gives up is counted, and the page goes out at most once per window with that count,
+# so a burst of waits that give up is one page that says how many gave up
+connection_drops = concurrency.DropReport(utils.duplicate_log_window_seconds, report_connection_drops)
+
+
 def borrow_connection():
     """
     Lend a connection from the pool for one group of statements, as an async context manager. Passed to code
@@ -322,9 +340,7 @@ async def get_db_connection(connection_pool):
     try:
         await asyncio.wait_for(connection_slots.acquire(), connection_wait_timeout_seconds)
     except asyncio.TimeoutError:
-        await utils.logging(bot, f"Waited {connection_wait_timeout_seconds} seconds for a database "
-                                 f"connection and gave up, so this event was not handled",
-                            log_level=log_type.CRITICAL, validate_for_duplicates=True)
+        await connection_drops.drop()
         raise concurrency.ConnectionWaitTimeout() from None
 
     try:
@@ -348,7 +364,7 @@ async def get_db_connection(connection_pool):
             # Anything raised while the connection is held lands here, most of it Discord errors
             # rather than database ones, so it is an ordinary error and not a page. Only failing to
             # get a connection at all, above, is critical
-            await utils.logging(bot, f"Error while holding a database connection: {e}",
+            await utils.logging(bot, f"Error while holding a database connection: {utils.describe_error(e)}",
                                 validate_for_duplicates=True)
             raise
     finally:
@@ -393,7 +409,8 @@ async def on_ready():
                 server_classes = server_config_repo.get_server_classes(connection)
                 new_server_classes_dict = await events.check_for_new_server_classes(bot, connection)
         except Exception as e:
-            await utils.logging(bot, f"Error setting up databases or loading server classes: {e}", log_level=log_type.CRITICAL)
+            await utils.logging(bot, f"Error setting up databases or loading server classes: {utils.describe_error(e)}",
+                                log_level=log_type.CRITICAL)
             return
 
         for key, value in new_server_classes_dict.items():
@@ -412,7 +429,7 @@ async def on_ready():
         # A second global sync here only spent that endpoint's rate limit, and once a long rate limit raised,
         # it reached the handler below and paged the developer
     except Exception as e:
-        await utils.logging(bot, f"Error in on_ready: {e}", log_level=log_type.CRITICAL)
+        await utils.logging(bot, f"Error in on_ready: {utils.describe_error(e)}", log_level=log_type.CRITICAL)
 
 @tasks.loop(hours=24)
 async def daily_task():
@@ -427,7 +444,7 @@ async def daily_task():
 
         await utils.logging(bot, f"Daily task completed")
     except Exception as e:
-        await utils.logging(bot, f"Error in daily_task: {e}")
+        await utils.logging(bot, f"Error in daily_task: {utils.describe_error(e)}")
 
     daily_command_cooldowns.clear()
     # Recount once a day, since members joining and leaving servers are not tracked in between
@@ -492,7 +509,8 @@ async def rotate_presence():
         await bot.change_presence(activity=discord.CustomActivity(name=status))
     except Exception as e:
         # A loop stops for good on an error it does not handle, so a failed change only skips a turn
-        await utils.logging(bot, f"Error changing the presence: {e}", validate_for_duplicates=True)
+        await utils.logging(bot, f"Error changing the presence: {utils.describe_error(e)}",
+                            validate_for_duplicates=True)
 
 def setup_databases(connection):
     print("Setting up databases...")
@@ -543,8 +561,12 @@ async def handle_raw_reaction(payload: discord.RawReactionActionEvent, event_nam
             await utils.logging(bot, f"A reaction waited {connection_wait_timeout_seconds} seconds behind "
                                      f"this server's other reactions and was dropped",
                                 payload.guild_id, log_level=log_type.ERROR, validate_for_duplicates=True)
+        except concurrency.ConnectionWaitTimeout:
+            # get_db_connection counts it and pages with the count, so it is not logged a second time
+            pass
         except Exception as e:
-            await utils.logging(bot, f"Error in {event_name}: {e}", payload.guild_id, validate_for_duplicates=True)
+            await utils.logging(bot, f"Error in {event_name}: {utils.describe_error(e)}", payload.guild_id,
+                                validate_for_duplicates=True)
 
 
 async def log_rate_limited_command(command_name: str, guild_id):
@@ -576,7 +598,7 @@ async def on_app_command_error(interaction: discord.Interaction, error: app_comm
         content = messages.COMMAND_FAILED
         command_name = interaction.command.name if interaction.command is not None else "unknown"
         original = getattr(error, "original", error)
-        await utils.logging(bot, f"Error in /{command_name}: {original}", interaction.guild_id,
+        await utils.logging(bot, f"Error in /{command_name}: {utils.describe_error(original)}", interaction.guild_id,
                             log_level=log_type.ERROR, validate_for_duplicates=True)
 
     try:
@@ -604,7 +626,8 @@ async def on_raw_message_edit(payload: discord.RawMessageUpdateEvent):
     try:
         await events.on_raw_message_edit(payload, bot, server_class)
     except Exception as e:
-        await utils.logging(bot, f"Error in on_raw_message_edit: {e}", payload.guild_id, validate_for_duplicates=True)
+        await utils.logging(bot, f"Error in on_raw_message_edit: {utils.describe_error(e)}",
+                            payload.guild_id, validate_for_duplicates=True)
 
 @bot.event
 async def on_message(message: discord.Message):
@@ -628,7 +651,7 @@ async def on_message(message: discord.Message):
             try:
                 await commands.answer_bot_mention(message, bot.user, server_class)
             except Exception as e:
-                await utils.logging(bot, f"Error answering a mention: {e}", message.guild.id,
+                await utils.logging(bot, f"Error answering a mention: {utils.describe_error(e)}", message.guild.id,
                                     validate_for_duplicates=True)
             return
 
@@ -645,7 +668,8 @@ async def on_message(message: discord.Message):
     try:
         await events.on_message(message, bot, server_classes[message.guild.id])
     except Exception as e:
-        await utils.logging(bot, f"Error in on_message: {e}", message.guild.id, validate_for_duplicates=True)
+        await utils.logging(bot, f"Error in on_message: {utils.describe_error(e)}",
+                            message.guild.id, validate_for_duplicates=True)
 
 @bot.event
 async def on_guild_join(server):
@@ -662,7 +686,8 @@ async def on_guild_join(server):
                 connection, server.id, "JOIN", datetime.now(timezone.utc)
             )
     except Exception as e:
-        await utils.logging(bot, f"Error in on_guild_join: {e}", server.id, log_level=log_type.ERROR)
+        await utils.logging(bot, f"Error in on_guild_join: {utils.describe_error(e)}",
+                            server.id, log_level=log_type.ERROR)
         return
 
     if new_server_class is None:
@@ -682,8 +707,8 @@ async def on_guild_remove(server):
             async with get_db_connection(connection_pool) as connection:
                 events.record_guild_leave(connection, server.id, datetime.now(timezone.utc))
         except Exception as e:
-            await utils.logging(bot, f"Error recording the leave in on_guild_remove: {e}", server.id,
-                                log_level=log_type.ERROR)
+            await utils.logging(bot, f"Error recording the leave in on_guild_remove: {utils.describe_error(e)}",
+                                server.id, log_level=log_type.ERROR)
         return
     await utils.logging(bot, "Left a server", server.id, log_level=log_type.SYSTEM)
     # The deletion and the leave are one transaction, committed when the connection is given back, so the data
@@ -1013,8 +1038,8 @@ async def run_setup_check(interaction: discord.Interaction):
     except Exception as e:
         # The Troubleshoot button has no command error handler behind it, so the admin is answered here
         await send_error(interaction, messages.COMMAND_FAILED)
-        await utils.logging(bot, f"Error reading the post activity for the setup check: {e}", interaction.guild_id,
-                            log_level=log_type.ERROR)
+        await utils.logging(bot, f"Error reading the post activity for the setup check: {utils.describe_error(e)}",
+                            interaction.guild_id, log_level=log_type.ERROR)
         return
 
     try:
@@ -1026,7 +1051,7 @@ async def run_setup_check(interaction: discord.Interaction):
     except Exception as e:
         # Same as above: a press of the button would otherwise be left on "thinking..."
         await send_error(interaction, messages.COMMAND_FAILED)
-        await utils.logging(bot, f"Error running the setup check: {e}", interaction.guild_id,
+        await utils.logging(bot, f"Error running the setup check: {utils.describe_error(e)}", interaction.guild_id,
                             log_level=log_type.ERROR)
         return
 
@@ -1549,8 +1574,8 @@ async def my_data(interaction: discord.Interaction):
         except Exception as e:
             end_daily_cooldown(user_id, "my_data")
             await button_interaction.followup.send(messages.COMMAND_FAILED, ephemeral=True)
-            await utils.logging(bot, f"Error reading a member's data export: {e}", interaction.guild_id,
-                                log_level=log_type.ERROR)
+            await utils.logging(bot, f"Error reading a member's data export: {utils.describe_error(e)}",
+                                interaction.guild_id, log_level=log_type.ERROR)
             return
 
         whole = commands.encode_export(document)
@@ -1640,7 +1665,7 @@ async def my_data(interaction: discord.Interaction):
             view.summary = await read_my_data_summary(user_id)
         except Exception as e:
             await button_interaction.edit_original_response(content=messages.COMMAND_FAILED, view=None)
-            await utils.logging(bot, f"Error changing whether a member's totals are hidden: {e}",
+            await utils.logging(bot, f"Error changing whether a member's totals are hidden: {utils.describe_error(e)}",
                                 interaction.guild_id, log_level=log_type.ERROR)
             return
         view.refresh()
@@ -1666,8 +1691,8 @@ async def my_data(interaction: discord.Interaction):
             view.finished = True
             view.stop()
             await button_interaction.edit_original_response(content=messages.COMMAND_FAILED, view=None)
-            await utils.logging(bot, f"Error reading a member's data before deleting it: {e}", interaction.guild_id,
-                                log_level=log_type.ERROR)
+            await utils.logging(bot, f"Error reading a member's data before deleting it: {utils.describe_error(e)}",
+                                interaction.guild_id, log_level=log_type.ERROR)
             return
         # Limited because a deletion scans every table for the member. With no rows stored there is
         # nothing to scan, so a member who just deleted can still come back and stop being featured
@@ -1701,8 +1726,8 @@ async def my_data(interaction: discord.Interaction):
                 wrapped_card.forget_global_totals()
         except Exception as e:
             await button_interaction.edit_original_response(content=messages.COMMAND_FAILED, view=None)
-            await utils.logging(bot, f"Error changing whether a member is featured: {e}", interaction.guild_id,
-                                log_level=log_type.ERROR)
+            await utils.logging(bot, f"Error changing whether a member is featured: {utils.describe_error(e)}",
+                                interaction.guild_id, log_level=log_type.ERROR)
             return
         note = messages.STOPPED_FEATURING if stop else messages.COUNTED_AGAIN
         try:
@@ -1713,7 +1738,8 @@ async def my_data(interaction: discord.Interaction):
             view.finished = True
             view.stop()
             await button_interaction.edit_original_response(content=note, view=None)
-            await utils.logging(bot, f"Error reading a member's data after changing whether they are featured: {e}",
+            await utils.logging(bot, f"Error reading a member's data after changing whether they are featured: "
+                                     f"{utils.describe_error(e)}",
                                 interaction.guild_id, log_level=log_type.ERROR)
             return
         view.refresh()
@@ -1732,7 +1758,7 @@ async def my_data(interaction: discord.Interaction):
         except Exception as e:
             # Nothing was deleted, since the deletes run in one transaction, so no cooldown is started
             await button_interaction.edit_original_response(content=messages.COMMAND_FAILED, view=None)
-            await utils.logging(bot, f"Error deleting a member's data: {e}", interaction.guild_id,
+            await utils.logging(bot, f"Error deleting a member's data: {utils.describe_error(e)}", interaction.guild_id,
                                 log_level=log_type.ERROR)
             return
         start_daily_cooldown(user_id, "delete_my_data")
@@ -1753,8 +1779,8 @@ async def my_data(interaction: discord.Interaction):
             await stop_featuring_member(user_id)
         except Exception as e:
             await button_interaction.edit_original_response(content=messages.COMMAND_FAILED, view=None)
-            await utils.logging(bot, f"Error changing whether a member is featured: {e}", interaction.guild_id,
-                                log_level=log_type.ERROR)
+            await utils.logging(bot, f"Error changing whether a member is featured: {utils.describe_error(e)}",
+                                interaction.guild_id, log_level=log_type.ERROR)
             return
         await button_interaction.edit_original_response(
             content=messages.DELETE_MY_DATA_DONE_STOPPED.format(command=command_refs.MY_DATA), view=None)
@@ -1800,7 +1826,7 @@ async def leaderboard(interaction: discord.Interaction):
             await send_error(interaction, messages.COMMAND_RATE_LIMITED)
             return
         except Exception as e:
-            await utils.logging(bot, f"Error in leaderboard command: {e}", interaction.guild_id)
+            await utils.logging(bot, f"Error in leaderboard command: {utils.describe_error(e)}", interaction.guild_id)
             # The command was deferred, so without this the member is left watching it think forever
             await send_error(interaction, messages.COMMAND_FAILED)
             return
@@ -2002,6 +2028,8 @@ if __name__ == "__main__":
         connection_slots = asyncio.Semaphore(database_pool_size)
         message_locks = concurrency.KeyedLocks()
         server_reaction_slots = concurrency.KeyedSlots(reaction_connections_per_server)
+        # A held report is a task on the run's own event loop, and does not run on the next one
+        connection_drops = concurrency.DropReport(utils.duplicate_log_window_seconds, report_connection_drops)
         try:
             bot.run(TOKEN)
         except Exception as e:

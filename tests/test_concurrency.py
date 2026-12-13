@@ -157,5 +157,215 @@ class KeyedSlotsTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(1, concurrency.KeyedSlots(0).limit)
 
 
+class DropReportTests(unittest.IsolatedAsyncioTestCase):
+    """Every drop is counted, and the count is reported at most once per window."""
+
+    def setUp(self):
+        self.now = 1000.0
+        self.reports = []
+
+        async def report(count):
+            self.reports.append(count)
+
+        self.drops = concurrency.DropReport(600, report, clock=lambda: self.now)
+
+    async def test_the_first_drop_is_reported_at_once(self):
+        await self.drops.drop()
+
+        self.assertEqual([1], self.reports)
+        self.assertEqual(0, self.drops.pending)
+
+    async def test_later_drops_in_the_window_are_held_and_counted(self):
+        for _ in range(5):
+            await self.drops.drop()
+
+        self.assertEqual([1], self.reports)
+        self.assertEqual(4, self.drops.pending)
+
+    async def test_the_next_report_carries_everything_held(self):
+        for _ in range(5):
+            await self.drops.drop()
+        self.now += 600
+        await self.drops.drop()
+
+        self.assertEqual([1, 5], self.reports)
+
+    async def test_once_per_window_however_many_drop(self):
+        for _ in range(3):
+            for _ in range(10):
+                await self.drops.drop()
+                self.now += 30
+        # Ten drops 30 seconds apart span 300 seconds, so three rounds need two windows past the first
+        self.assertEqual(30, sum(self.reports) + self.drops.pending)
+        self.assertEqual(2, len(self.reports))
+
+    async def test_held_drops_are_reported_when_the_window_ends(self):
+        reports = []
+
+        async def report(count):
+            reports.append(count)
+
+        drops = concurrency.DropReport(0.05, report)
+        for _ in range(4):
+            await drops.drop()
+        self.assertEqual([1], reports)
+
+        await asyncio.sleep(0.1)
+
+        self.assertEqual([1, 3], reports)
+        self.assertEqual(0, drops.pending)
+
+    async def test_a_failed_report_at_the_window_end_keeps_the_count_for_the_next(self):
+        calls = []
+
+        async def report(count):
+            calls.append(count)
+            if len(calls) == 2:
+                raise RuntimeError("the log channel is gone")
+
+        drops = concurrency.DropReport(0.05, report)
+        await drops.drop()
+        await drops.drop()
+        await asyncio.sleep(0.1)
+
+        self.assertEqual([1, 1], calls)
+        self.assertEqual(1, drops.pending)
+
+    async def test_a_failed_report_does_not_raise_from_the_drop(self):
+        """The caller is failing for the drop itself, and that is the error it should see."""
+        async def report(_count):
+            raise RuntimeError("the log channel is gone")
+
+        drops = concurrency.DropReport(600, report)
+        await drops.drop()
+
+        self.assertEqual(1, drops.pending)
+
+    async def test_a_report_cancelled_with_its_loop_does_not_stop_the_next(self):
+        """The crash-restart loop starts a new event loop, and the old one's pending task never runs."""
+        reports = []
+
+        async def report(count):
+            reports.append(count)
+
+        drops = concurrency.DropReport(0.05, report)
+        await drops.drop()
+        await drops.drop()
+        drops._flush_task.cancel()
+        await asyncio.sleep(0)
+        await drops.drop()
+        await asyncio.sleep(0.1)
+
+        self.assertEqual([1, 2], reports)
+
+    async def test_a_report_sent_after_the_window_replaces_the_one_waiting_for_it(self):
+        """
+        Drop, the window passes, drop, drop: the second report goes out at once, and the one held from
+        the first window must not wake and send the third drop less than a window later
+        """
+        now = [0.0]
+        reports = []
+
+        async def report(count):
+            reports.append(count)
+
+        drops = concurrency.DropReport(0.05, report, clock=lambda: now[0])
+        await drops.drop()
+        now[0] = 0.01
+        await drops.drop()
+        now[0] = 0.06
+        await drops.drop()
+        now[0] = 0.07
+        await drops.drop()
+        self.assertEqual([1, 2], reports)
+
+        await asyncio.sleep(0.1)
+        self.assertEqual([1, 2], reports)
+        self.assertEqual(1, drops.pending)
+
+        now[0] = 0.11
+        await asyncio.sleep(0.1)
+        self.assertEqual([1, 2, 1], reports)
+
+    async def test_a_held_report_waits_out_a_window_moved_on_while_it_slept(self):
+        """However the held report and a later one interleave, two never go out within one window."""
+        now = [0.0]
+        reports = []
+
+        async def report(count):
+            reports.append(count)
+
+        drops = concurrency.DropReport(0.05, report, clock=lambda: now[0])
+        await drops.drop()
+        await drops.drop()
+        # A report sent behind the held one's back, as a drop arriving as it wakes would
+        now[0] = 0.04
+        await drops._send()
+        now[0] = 0.05
+        await drops.drop()
+        await asyncio.sleep(0.1)
+
+        self.assertEqual([1, 1], reports)
+        now[0] = 0.09
+        await asyncio.sleep(0.1)
+        self.assertEqual([1, 1, 1], reports)
+
+
+    async def test_a_report_cancelled_while_sending_keeps_its_count(self):
+        """The loop shutting down, or the caller's task being cancelled, must not lose the held drops."""
+        now = [0.0]
+        started = asyncio.Event()
+        reports = []
+        sending = []
+
+        async def report(count):
+            reports.append(count)
+            if len(reports) == 2:
+                sending.append(asyncio.current_task())
+                started.set()
+                await asyncio.sleep(10)
+
+        drops = concurrency.DropReport(0.05, report, clock=lambda: now[0])
+        await drops.drop()
+        await drops.drop()
+        await drops.drop()
+        now[0] = 0.05
+        await asyncio.wait_for(started.wait(), 1)
+        sending[0].cancel()
+        await asyncio.gather(sending[0], return_exceptions=True)
+
+        self.assertEqual([1, 2], reports)
+        self.assertEqual(2, drops.pending)
+
+    async def test_a_drop_after_the_window_never_cancels_a_report_already_sending(self):
+        now = [0.0]
+        started = asyncio.Event()
+        finish = asyncio.Event()
+        reports = []
+        sending = []
+
+        async def report(count):
+            reports.append(count)
+            if len(reports) == 2:
+                sending.append(asyncio.current_task())
+                started.set()
+                await finish.wait()
+
+        drops = concurrency.DropReport(0.05, report, clock=lambda: now[0])
+        await drops.drop()
+        await drops.drop()
+        now[0] = 0.05
+        await asyncio.wait_for(started.wait(), 1)
+        # The held report is sending, and its window has passed by the time the next drop arrives
+        now[0] = 0.2
+        await drops.drop()
+        finish.set()
+        await asyncio.sleep(0.01)
+
+        self.assertFalse(sending[0].cancelled())
+        self.assertEqual([1, 1, 1], reports)
+        self.assertEqual(0, drops.pending)
+
+
 if __name__ == "__main__":
     unittest.main()
