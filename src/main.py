@@ -363,17 +363,6 @@ async def on_ready():
 
         for key, value in new_server_classes_dict.items():
             server_classes[key] = value
-
-        # Runs once the guilds are cached, so a custom emoji stored as :name: resolves too. A failure
-        # here leaves the whitelists as stored and does not stop the bot from loading
-        try:
-            async with get_db_connection(connection_pool) as connection:
-                converted = await events.convert_whitelist_shortcodes(bot, connection, server_classes)
-            if converted:
-                await utils.logging(bot, f"Converted shortcodes in the whitelist of {converted} servers",
-                                    log_level=log_type.SYSTEM)
-        except Exception as e:
-            await utils.logging(bot, f"Error converting whitelist shortcodes: {e}", log_level=log_type.CRITICAL)
         bot_loaded = True
 
         await utils.logging(bot, f"Loaded a total of {len(server_classes)} servers")

@@ -4,7 +4,6 @@ import datetime
 import concurrency
 import setup_check
 import utils
-import validation
 from caches import ExpiringSet
 from translations import messages
 from enums import command_refs, log_type
@@ -75,36 +74,6 @@ async def check_for_new_server_classes(bot, connection):
             except Exception as e:
                 await utils.logging(bot, f"Failed to create the database context for a server: {e}", guild.id)
     return new_server_classes
-
-
-async def convert_whitelist_shortcodes(bot, connection, server_classes) -> int:
-    """
-    Turn shortcode text in each server's stored whitelist, such as :fire:, into the emoji it names,
-    so the whitelist matches reactions. A server's list is written only when it changes, so running
-    this again changes nothing. A server whose write fails is logged and skipped.
-    :param bot: The bot, whose guilds carry their custom emojis
-    :param connection: The database connection
-    :param server_classes: The loaded server configs, updated in place
-    :return: How many servers had their whitelist converted
-    """
-    converted_servers = 0
-    for guild in bot.guilds:
-        guild_id = getattr(guild, "id", None)
-        server_class = server_classes.get(guild_id)
-        if server_class is None or not server_class.whitelisted_emojis:
-            continue
-        try:
-            stored = list(server_class.whitelisted_emojis)
-            converted = validation.convert_stored_shortcodes(stored, validation.guild_custom_emojis(guild))
-            if converted == stored:
-                continue
-            server_config_repo.update_server_config_param(guild_id, "whitelisted_emojis", converted, connection)
-            server_class.whitelisted_emojis = converted
-            converted_servers += 1
-        except Exception as e:
-            connection.rollback()
-            await utils.logging(bot, f"Could not convert the shortcodes in a server's whitelist: {e}", guild_id)
-    return converted_servers
 
 
 def record_guild_join(connection, guild):

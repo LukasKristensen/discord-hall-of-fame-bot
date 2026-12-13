@@ -1017,17 +1017,18 @@ class WhitelistCommandTests(CommandTestCase):
         self.assertEqual(["❤️"], self.server.whitelisted_emojis)
         self.assertIn("1 in total", interaction.response.messages[0])
 
-    async def test_stores_a_shortcode_as_its_emoji(self):
+    async def test_refuses_a_standard_shortcode(self):
         """A reaction is matched on the emoji itself, so :fire: stored as text would never match."""
         interaction = FakeInteraction()
         await main.whitelist_emoji.callback(interaction, ":fire:")
 
-        self.assertEqual([(GUILD_ID, "whitelisted_emojis", ["🔥"])], self.writes)
-        self.assertIn("🔥 added", interaction.response.messages[0])
+        self.assertEqual([], self.writes)
+        self.assertIn("`:fire:`", interaction.response.messages[0])
+        self.assertIn("emoji picker", interaction.response.messages[0])
 
     async def test_adds_several_emojis_typed_together_one_by_one(self):
         interaction = FakeInteraction()
-        await main.whitelist_emoji.callback(interaction, ":star: :fire: :skull:")
+        await main.whitelist_emoji.callback(interaction, "⭐ 🔥 💀")
 
         self.assertEqual([(GUILD_ID, "whitelisted_emojis", ["⭐", "🔥", "💀"])], self.writes)
         self.assertIn("⭐ 🔥 💀", interaction.response.messages[0])
@@ -1080,7 +1081,7 @@ class WhitelistCommandTests(CommandTestCase):
     async def test_adds_what_it_can_and_says_what_it_left_out(self):
         self.stored_whitelist = ["⭐"]
         interaction = FakeInteraction()
-        await main.whitelist_emoji.callback(interaction, ":star: 🔥 @everyone")
+        await main.whitelist_emoji.callback(interaction, "⭐ 🔥 @everyone")
 
         self.assertEqual([(GUILD_ID, "whitelisted_emojis", ["⭐", "🔥"])], self.writes)
         reply = interaction.response.messages[0]
@@ -1169,13 +1170,6 @@ class WhitelistCommandTests(CommandTestCase):
         await main.unwhitelist_emoji.callback(interaction, ":star: :fire: :skull:")
 
         self.assertEqual([(GUILD_ID, "whitelisted_emojis", ["🔥"])], self.writes)
-
-    async def test_removes_an_emoji_by_its_shortcode(self):
-        self.stored_whitelist = ["🔥", "😂"]
-        interaction = FakeInteraction()
-        await main.unwhitelist_emoji.callback(interaction, ":fire:")
-
-        self.assertEqual([(GUILD_ID, "whitelisted_emojis", ["😂"])], self.writes)
 
     async def test_says_every_emoji_counts_once_the_last_one_is_removed(self):
         """An empty whitelist filters nothing out, which is easy to not expect."""
@@ -1887,30 +1881,6 @@ class FirstLoginTests(MainTestCase):
         await main.on_ready()
 
         self.assertEqual(["daily"], self.started)
-
-    async def test_converts_shortcodes_in_a_loaded_whitelist(self):
-        writes = []
-        self.patch(main.server_config_repo, "get_server_classes",
-                   lambda _connection: {GUILD_ID: build_server(whitelisted_emojis=[":fire:"])})
-        self.patch(main.server_config_repo, "update_server_config_param",
-                   lambda guild_id, name, value, _connection: writes.append((guild_id, name, value)))
-
-        await main.on_ready()
-
-        self.assertEqual([(GUILD_ID, "whitelisted_emojis", ["\U0001F525"])], writes)
-        self.assertEqual(["\U0001F525"], main.server_classes[GUILD_ID].whitelisted_emojis)
-
-    async def test_a_failed_conversion_does_not_stop_the_bot_loading(self):
-        async def fail(*_args):
-            raise RuntimeError("database went away")
-
-        self.patch(main.events, "convert_whitelist_shortcodes", fail)
-
-        await main.on_ready()
-
-        self.assertTrue(main.bot_loaded)
-        self.assertEqual(["presence", "daily"], self.started)
-        self.assertTrue(any("Error converting whitelist shortcodes" in entry for entry in self.logged))
 
 
 class DailyTaskTests(MainTestCase):

@@ -1,8 +1,6 @@
 import re
 from dataclasses import dataclass
 
-import emoji_shortcodes
-
 # The bounds a server's settings may take. Discord enforces them in the command picker, and they are
 # checked again here because a client is free to send anything
 REACTION_THRESHOLD_MIN = 1
@@ -68,20 +66,18 @@ def is_single_emoji(text: str) -> bool:
 
 def shortcode_to_emoji(name: str, custom_emojis: dict[str, str] | None = None) -> str | None:
     """
-    :param name: A shortcode without its colons, such as fire
+    :param name: A shortcode without its colons, such as pepe
     :param custom_emojis: The server's own custom emojis, name to tag
-    :return: The emoji it stands for, or None when it is not one this bot knows
+    :return: The tag of the server's custom emoji of that name, or None. A standard emoji's shortcode,
+             such as fire, is text the bot cannot turn into the emoji, so it is None too
     """
-    standard = emoji_shortcodes.SHORTCODES.get(name.lower())
-    if standard is not None:
-        return standard
     return (custom_emojis or {}).get(name)
 
 
 def parse_emojis(raw: str, custom_emojis: dict[str, str] | None = None) -> list[ParsedEmoji]:
     """
-    Split what a member typed for /whitelist_emoji into separate emojis, turning shortcodes such as
-    :fire: into the emoji itself. Several emojis can be typed in one go, with or without spaces.
+    Split what a member typed for /whitelist_emoji into separate emojis, turning a custom emoji of the
+    server typed as :name: into its tag. Several emojis can be typed in one go, with or without spaces.
     :param raw: The text from the command
     :param custom_emojis: The server's own custom emojis, name to tag, so :name: finds them
     :return: Each piece in the order typed, the ones that cannot be stored marked with why
@@ -132,27 +128,6 @@ def guild_custom_emojis(guild) -> dict[str, str]:
              Discord's cache, so this costs no API call
     """
     return {custom.name: str(custom) for custom in (getattr(guild, "emojis", None) or [])}
-
-
-def convert_stored_shortcodes(whitelist, custom_emojis: dict[str, str] | None = None) -> list[str]:
-    """
-    A stored whitelist with every entry made only of shortcodes, such as :fire: or ":fire: :heart:",
-    split into the emojis they name, since a reaction never matches shortcode text. A shortcode that
-    names no emoji this bot or the server knows stays as it is, so /troubleshoot and /get_server_config
-    flag it. Every other entry is kept as it is, and each entry is kept once, in the order stored.
-    :param whitelist: A server's stored whitelist
-    :param custom_emojis: The server's own custom emojis, name to tag
-    :return: The converted whitelist, equal to the stored one when nothing needs converting
-    """
-    converted = []
-    for entry in whitelist or []:
-        entry = str(entry)
-        parsed = parse_emojis(entry, custom_emojis)
-        only_shortcodes = bool(parsed) and all(_shortcode_pattern.fullmatch(piece.typed) for piece in parsed)
-        for piece in ([piece.emoji or piece.typed for piece in parsed] if only_shortcodes else [entry]):
-            if piece not in converted:
-                converted.append(piece)
-    return converted
 
 
 def dead_whitelist_entries(whitelist) -> list[str]:
@@ -217,7 +192,7 @@ def find_in_whitelist(whitelist, raw: str, custom_emojis: dict[str, str] | None 
     if text in whitelist:
         return text
 
-    # :fire: means the stored 🔥, and :name: a custom emoji of this server
+    # :name: means a custom emoji of this server
     parsed = parse_emojis(text, custom_emojis)
     if len(parsed) == 1 and parsed[0].emoji is not None:
         text = parsed[0].emoji

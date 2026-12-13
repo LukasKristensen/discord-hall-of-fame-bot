@@ -96,7 +96,7 @@ WHITELIST_FULL_SKIPPED = ("Not added, as the whitelist is full at {limit} emojis
 # Reactions are matched on the emoji itself, so anything else would never count
 WHITELIST_NOT_AN_EMOJI = ("❌ Not an emoji: {typed}. Pick the emoji from the emoji picker so Discord sends the emoji "
                           "itself. Several can be added at once, such as 🔥 ⭐ 💀.")
-# A custom emoji can only be matched by its full tag, which a typed :name: does not carry
+# A typed :name: arrives as text, which matches no reaction, unless it names a custom emoji of the server
 WHITELIST_UNKNOWN_SHORTCODE = "❌ Not an emoji the bot recognises: {typed}. Pick it from the emoji picker instead."
 WHITELIST_DEAD_ENTRIES = ("⚠️ Never matches a reaction, so it is not counted: {entries}. Remove it with {remove} and "
                           "add the emoji again with {add}, picked from the emoji picker.")
