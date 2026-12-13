@@ -95,6 +95,29 @@ class FakeInteraction:
 
 
 class SummaryTests(unittest.TestCase):
+    def test_how_much_of_each_ranked_number_the_member_has(self):
+        """Worked out like the ranks are, without the member's reactions to their own posts"""
+        member = summary(users_fans=json.dumps({str(FAN_ID): 20, "91": 10, str(USER_ID): 7}),
+                         fan_of_users=json.dumps({"90": 5, str(USER_ID): 7}))
+
+        self.assertEqual({"hallOfFameMessagePosts": 6, "usersFans": 30, "fanOfUsers": 5, "mostUsedEmojis": 12,
+                          "mostUsedChannels": 2}, member.rank_values)
+
+    def test_no_rank_line_for_any_number_the_member_has_none_of(self):
+        """Ranked last in all five, with none of any of them"""
+        ranks = dict.fromkeys(messages.WRAPPED_RANK_LABELS, 2)
+        member = summary(hof_message_posts=0, users_fans=json.dumps({str(USER_ID): 3}),
+                         fan_of_users=json.dumps({str(USER_ID): 3}), most_used_emojis="{}", most_used_channels="{}",
+                         user_ranks=json.dumps(ranks))
+
+        self.assertEqual(dict.fromkeys(messages.WRAPPED_RANK_LABELS, 0), member.rank_values)
+        self.assertEqual([], wrapped_card.rank_lines(member, wrapped_card.Walk()))
+        for key in messages.WRAPPED_RANK_LABELS:
+            with self.subTest(key):
+                member.rank_values[key] = 1
+                self.assertEqual(1, len(wrapped_card.rank_lines(member, wrapped_card.Walk())))
+                member.rank_values[key] = 0
+
     def test_reads_the_stored_wrapped(self):
         member = summary()
 
