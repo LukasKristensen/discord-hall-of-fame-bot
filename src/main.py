@@ -1938,7 +1938,8 @@ async def server_hof_wrapped_command(interaction: discord.Interaction):
                                                     ephemeral=True)
             return
         all_users_wrapped = hof_wrapped_repo.get_all_hof_wrapped_for_guild(connection, interaction.guild_id,  version.WRAPPED_YEAR)
-    embed = hof_wrapped.create_server_embed(interaction.guild, all_users_wrapped)
+    post = await hof_wrapped.fetch_most_reacted_post(interaction.guild, all_users_wrapped)
+    embed = hof_wrapped.create_server_embed(interaction.guild, all_users_wrapped, post)
     # noinspection PyUnresolvedReferences
     await interaction.response.send_message(embed=embed, view=commands.build_server_wrapped_view())
 

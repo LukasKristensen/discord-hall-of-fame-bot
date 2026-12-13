@@ -2616,7 +2616,7 @@ class WrappedCommandTests(CommandTestCase):
     async def test_shows_the_servers_wrapped(self):
         self.patch(main.hof_wrapped_repo, "check_if_guild_wrapped_data_exists", lambda *_args: True)
         self.patch(main.hof_wrapped_repo, "get_all_hof_wrapped_for_guild", lambda *_args: [])
-        self.patch(main.hof_wrapped, "create_server_embed", lambda guild, rows: "server embed")
+        self.patch(main.hof_wrapped, "create_server_embed", lambda guild, rows, post=None: "server embed")
         interaction = FakeInteraction()
         await main.server_hof_wrapped_command.callback(interaction)
 
