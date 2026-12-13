@@ -1057,12 +1057,12 @@ class WhitelistCommandTests(CommandTestCase):
         self.assertIn("`:not_a_real_emoji:`", interaction.response.messages[0])
         self.assertEqual([True], interaction.response.ephemeral)
 
-    async def test_explains_how_to_add_a_custom_emoji_typed_without_its_id(self):
+    async def test_points_to_the_emoji_picker_for_a_custom_emoji_of_another_server(self):
         interaction = FakeInteraction()
         await main.whitelist_emoji.callback(interaction, ":pepe:")
 
         self.assertEqual([], self.writes)
-        self.assertIn("full tag", interaction.response.messages[0])
+        self.assertIn("emoji picker", interaction.response.messages[0])
 
     async def test_finds_a_custom_emoji_of_this_server_typed_by_name(self):
         class Emoji:

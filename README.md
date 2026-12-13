@@ -130,8 +130,7 @@ Every emoji counts until you tick **Only count whitelisted emojis** in the setti
 with `/custom_emoji_check_logic`. The whitelist
 holds up to 100 emojis, and while it is empty every emoji still counts. Custom emojis are matched by ID, so
 renaming one does not matter. Pick emojis from the emoji picker; several can be added at once, and a
-shortcode such as `:fire:` is turned into the emoji. A custom emoji from another server needs its full tag,
-which you see by sending it with a backslash in front, such as `\:name:`.
+shortcode such as `:fire:` is turned into the emoji.
 
 | Command | What it does |
 |:---|:---|
