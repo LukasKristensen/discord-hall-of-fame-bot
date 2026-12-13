@@ -999,23 +999,16 @@ class FindChannelTests(unittest.IsolatedAsyncioTestCase):
 
 
 class ReactionsReceivedTests(unittest.TestCase):
-    """Every reaction the member's posts received, whoever gave them, rather than only their fans' reactions"""
+    """One for each member who reacted to each of the member's posts, from the fan list"""
 
-    def test_every_reaction_the_posts_received(self):
-        summary = wrapped_card.build_summary(wrapped_row(reactions_received=25), TOTALS)
+    def test_every_fan_counts(self):
+        summary = wrapped_card.build_summary(wrapped_row(users_fans=json.dumps({"88": 3, "89": 1})), TOTALS)
 
-        self.assertEqual(25, summary.reactions_received)
-        self.assertEqual(25, summary.rank_values["usersFans"])
-
-    def test_a_wrapped_made_before_counts_its_fans_reactions(self):
-        row = wrapped_row(reactions_received=None)
-        fans = sum(json.loads(row["users_fans"]).values())
-        summary = wrapped_card.build_summary(row, TOTALS)
-
-        self.assertEqual(fans, summary.reactions_received)
+        self.assertEqual(4, summary.reactions_received)
+        self.assertEqual(4, summary.rank_values["usersFans"])
 
     def test_none_received_has_no_rank_line(self):
-        row = wrapped_row(reactions_received=0, user_ranks=json.dumps({"usersFans": 2}))
+        row = wrapped_row(users_fans="{}", user_ranks=json.dumps({"usersFans": 2}))
         summary = wrapped_card.build_summary(row, TOTALS)
 
         self.assertFalse(any("received" in line for line in wrapped_card.rank_lines(summary, wrapped_card.Walk())))

@@ -146,11 +146,8 @@ def build_summary(row: dict, totals: dict) -> Summary:
     emojis = json.loads(row.get("most_used_emojis") or "{}")
     channels = json.loads(row.get("most_used_channels") or "{}")
     ranks = json.loads(row.get("user_ranks") or "{}")
-    # Every reaction the member's posts received, whoever gave them. A Wrapped made before that was stored counts
-    # its fans' reactions instead
-    received = row.get("reactions_received")
-    if received is None:
-        received = sum(fans.values())
+    # One for each member who reacted to each of the member's posts, as the fan list counts them
+    received = sum(fans.values())
     # Everyone who is both a fan and someone the member is a fan of; the one with the most reactions both ways
     both_ways = [member for member in fans if member in fan_of]
     co_star = max(both_ways, key=lambda member: (fans[member] + fan_of[member], -int(member)), default=None)

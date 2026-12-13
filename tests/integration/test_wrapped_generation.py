@@ -97,10 +97,10 @@ class WrappedGenerationTests(WrappedTestCase):
         self.assertEqual(1, self.wrapped(FIRST, BOB.id)["hof_message_posts"])
 
     async def test_records_who_reacted_to_whom(self):
-        """Carol never posted, so she is not counted as anyone's fan."""
+        """Carol never posted, so she has no Wrapped of her own, but she is still Alice's fan."""
         await self.generate(FIRST)
 
-        self.assertEqual({str(BOB.id): 2}, self.wrapped(FIRST, ALICE.id)["users_fans"])
+        self.assertEqual({str(BOB.id): 2, str(CAROL.id): 1}, self.wrapped(FIRST, ALICE.id)["users_fans"])
         self.assertEqual({str(BOB.id): 1}, self.wrapped(FIRST, ALICE.id)["fan_of_users"])
         self.assertEqual({str(ALICE.id): 1}, self.wrapped(FIRST, BOB.id)["users_fans"])
 
@@ -192,17 +192,14 @@ class WrappedGenerationTests(WrappedTestCase):
         self.assertEqual(3, bob["hof_message_posts"])
         # Counted for the channel the threads are in, not for each thread
         self.assertEqual({"500": 3}, bob["most_used_channels"])
-        # Carol has never had a post featured, so she is not one of his fans, but her reaction is still received
-        self.assertEqual({str(ALICE.id): 2}, bob["users_fans"])
+        self.assertEqual({str(ALICE.id): 2, str(CAROL.id): 1}, bob["users_fans"])
 
-    async def test_counts_every_reaction_a_members_posts_received(self):
-        """Whoever gave them, members who never had a post featured included, as the board counts them"""
+    async def test_a_member_who_asked_not_to_be_featured_is_no_fan_without_a_post(self):
+        """Carol never posted, so only the save can leave her out"""
+        opt_out_repo.set_opted_out(self.connection, CAROL.id, True)
         await self.generate(FIRST)
 
-        # Alice's two posts: Bob and Carol on the first, Bob on the second. Carol has no Wrapped, so she is no fan
-        alice = self.wrapped(FIRST, ALICE.id)
-        self.assertEqual(3, alice["reactions_received"])
-        self.assertEqual({str(BOB.id): 2}, alice["users_fans"])
+        self.assertEqual({str(BOB.id): 2}, self.wrapped(FIRST, ALICE.id)["users_fans"])
 
     async def test_records_the_channels_posts_came_from(self):
         await self.generate(FIRST)
@@ -266,7 +263,7 @@ class WrappedGenerationTests(WrappedTestCase):
         await self.delete_while_reading(BOB)
 
         alice = self.wrapped(FIRST, ALICE.id)
-        self.assertEqual({}, alice["users_fans"])
+        self.assertEqual({str(CAROL.id): 1}, alice["users_fans"])
         self.assertEqual({}, alice["fan_of_users"])
 
     async def delete_while_saving(self, member):
@@ -299,7 +296,7 @@ class WrappedGenerationTests(WrappedTestCase):
         await self.delete_while_saving(BOB)
 
         alice = self.wrapped(FIRST, ALICE.id)
-        self.assertEqual({}, alice["users_fans"])
+        self.assertEqual({str(CAROL.id): 1}, alice["users_fans"])
         self.assertEqual({}, alice["fan_of_users"])
 
     async def test_a_member_who_deletes_is_not_ranked(self):
@@ -320,7 +317,7 @@ class WrappedGenerationTests(WrappedTestCase):
         await self.generate(FIRST)
 
         alice = self.wrapped(FIRST, ALICE.id)
-        self.assertEqual({}, alice["users_fans"])
+        self.assertEqual({str(CAROL.id): 1}, alice["users_fans"])
         self.assertEqual({}, alice["fan_of_users"])
 
     async def test_a_member_who_asked_not_to_be_featured_is_not_ranked(self):
@@ -360,7 +357,8 @@ class OptedOutFriendTests(WrappedTestCase):
         await main.stop_featuring_member(BOB.id)
 
         alice = self.wrapped(FIRST, ALICE.id)
-        self.assertEqual({}, alice["users_fans"])
+        # Carol, who never posted, is still a fan
+        self.assertEqual({str(CAROL.id): 1}, alice["users_fans"])
         self.assertEqual({}, alice["fan_of_users"])
 
     async def test_a_friend_who_opts_out_after_wrapped_is_not_shown_in_it(self):
@@ -373,7 +371,8 @@ class OptedOutFriendTests(WrappedTestCase):
         await self.generate(FIRST)
         await main.stop_featuring_member(BOB.id)
 
-        self.assertIn("0 reactions on your HOF posts", await self.shown_to(ALICE))
+        # Carol's reaction is all that is left
+        self.assertIn("1 reaction on your HOF posts", await self.shown_to(ALICE))
 
     async def test_their_own_earlier_wrapped_stays_for_them(self):
         """Like the rest of their earlier data, until they delete it."""
@@ -405,7 +404,7 @@ class OptedOutFriendTests(WrappedTestCase):
             await self.generate(FIRST)
 
         self.assertIsNone(self.wrapped(FIRST, BOB.id))
-        self.assertEqual({}, self.wrapped(FIRST, ALICE.id)["users_fans"])
+        self.assertEqual({str(CAROL.id): 1}, self.wrapped(FIRST, ALICE.id)["users_fans"])
 
     async def test_a_member_who_opts_out_before_the_message_search_is_not_searched_for(self):
         """The search reads from Discord, which the stored row being left out later cannot undo."""
@@ -449,7 +448,7 @@ class OptedOutFriendTests(WrappedTestCase):
     async def test_a_friend_who_opted_out_is_left_out_in_every_server(self):
         """Alice reacted to Dave's post in the second server, where she never posted herself."""
         await self.generate(SECOND)
-        self.assertEqual({}, self.wrapped(SECOND, DAVE.id)["users_fans"])
+        self.assertEqual({str(ALICE.id): 1}, self.wrapped(SECOND, DAVE.id)["users_fans"])
 
         self.feature(self.second_channel, 11, ALICE, {"🔥": [DAVE.id]})
         opt_out_repo.set_opted_out(self.connection, ALICE.id, True)
@@ -457,13 +456,14 @@ class OptedOutFriendTests(WrappedTestCase):
 
         self.assertIsNone(self.wrapped(SECOND, ALICE.id))
         self.assertEqual({}, self.wrapped(SECOND, DAVE.id)["fan_of_users"])
+        self.assertEqual({}, self.wrapped(SECOND, DAVE.id)["users_fans"])
 
     async def test_featuring_again_puts_them_back_in_the_next_wrapped(self):
         await main.stop_featuring_member(BOB.id)
         opt_out_repo.set_opted_out(self.connection, BOB.id, False)
         await self.generate(FIRST)
 
-        self.assertEqual({str(BOB.id): 2}, self.wrapped(FIRST, ALICE.id)["users_fans"])
+        self.assertEqual({str(BOB.id): 2, str(CAROL.id): 1}, self.wrapped(FIRST, ALICE.id)["users_fans"])
 
 
 @skip_without_database

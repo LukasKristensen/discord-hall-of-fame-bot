@@ -7,6 +7,7 @@ landing in the reply rather than being quietly dropped.
 """
 
 import datetime
+import json
 import types
 import unittest
 from unittest import mock
@@ -717,6 +718,18 @@ def best_post_message(content="What a goal\nsecond line", nsfw=False, spoiler=Fa
                                        is_spoiler=lambda: spoiler, flags=discord.AttachmentFlags._from_value(0))
     return types.SimpleNamespace(content=content, attachments=[attachment], embeds=[],
                                  channel=types.SimpleNamespace(is_nsfw=lambda: nsfw))
+
+
+class ServerReactionsReceivedTests(unittest.TestCase):
+    """The server Wrapped's reaction total: one for each member who reacted to each post, from the fan lists"""
+
+    def test_a_saved_row_and_a_member_being_made(self):
+        member = hof_wrapped.User(77)
+        member.usersFans = {88: 2, 89: 1}
+
+        self.assertEqual(3, hof_wrapped.reactions_received({"users_fans": json.dumps({"88": 2, "89": 1})}))
+        self.assertEqual(3, hof_wrapped.reactions_received(member))
+        self.assertEqual(0, hof_wrapped.reactions_received({"users_fans": None}))
 
 
 class ServerWrappedEmbedTests(unittest.TestCase):
