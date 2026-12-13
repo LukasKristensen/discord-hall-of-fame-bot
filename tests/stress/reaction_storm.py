@@ -62,6 +62,9 @@ class InstrumentedPool:
         self.peak_in_flight = 0
         self.exhausted = 0
         self.handed_out = 0
+        # How long each connection stayed checked out, which is what decides whether one slow server can
+        # starve the others: a connection held across a Discord call is held for the whole round trip
+        self.hold_seconds = []
 
     def getconn(self):
         if self.in_flight >= self.maxconn:
@@ -72,13 +75,15 @@ class InstrumentedPool:
         self.handed_out += 1
         return FakeConnection(self.db_latency)
 
-    def putconn(self, _connection):
+    def putconn(self, connection):
         self.in_flight -= 1
+        self.hold_seconds.append(time.perf_counter() - connection.checked_out_at)
 
 
 class FakeConnection:
     def __init__(self, latency):
         self.latency = latency
+        self.checked_out_at = time.perf_counter()
 
     def commit(self):
         # Blocking on purpose: psycopg2 is synchronous, so a commit stalls the whole event loop
@@ -394,8 +399,7 @@ class Harness:
         for guild_index in range(options.guilds):
             guild_id = 1000 + guild_index
             guild = FakeGuild(guild_id)
-            # The first server can be made to wait as if Discord were rate-limiting it, which is what
-            # held every connection on 8 December 2026
+            # The first server can be made to wait as if Discord were rate-limiting it
             latency = (options.slow_server_latency if guild_index == 0 and options.slow_server_latency
                        else options.discord_latency)
             source_channel = FakeChannel(2000 + guild_index, guild, latency, self.stats, options.rate_limit_wait)
@@ -558,7 +562,13 @@ def report(harness):
     print()
     print(f"  pool peak in flight     {harness.pool.peak_in_flight} of {options.pool_size}")
     print(f"  pool exhausted          {harness.pool.exhausted}")
-    print(f"  connections handed out  {harness.pool.handed_out}")
+    print(f"  connections handed out  {harness.pool.handed_out}  "
+          f"({harness.pool.handed_out / max(1, options.events):.1f} borrows per event)")
+    holds = harness.pool.hold_seconds
+    print(f"  connection held p50     {percentile(holds, 0.50) * 1000:.1f} ms")
+    print(f"  connection held p95     {percentile(holds, 0.95) * 1000:.1f} ms")
+    print(f"  connection held max     {max(holds, default=0) * 1000:.1f} ms")
+    print(f"  connection time total   {sum(holds):.2f}s  ({sum(holds) / max(1, options.events) * 1000:.1f} ms per event)")
     print()
     latencies = harness.latencies
     print(f"  latency p50             {percentile(latencies, 0.50) * 1000:.0f} ms")
@@ -671,12 +681,12 @@ def parse_args(argv=None):
                         help="seconds per Discord round trip in the first server only, as if Discord "
                              "were rate-limiting it. 0 leaves it like the others")
     parser.add_argument("--server-share", type=int, default=main.reaction_connections_per_server,
-                        help="connections one server's reactions may hold at once, matching "
+                        help="reactions one server may have in flight at once, matching "
                              "reaction_connections_per_server in main.py")
     parser.add_argument("--rate-limit-wait", type=float, default=main.discord_rate_limit_wait_seconds,
                         help="the longest the bot sleeps for one Discord rate limit, matching "
                              "discord_rate_limit_wait_seconds in main.py. A round trip slower than this "
-                             "fails at once. 0 sleeps out every one, as the bot did before #113")
+                             "fails at once. 0 sleeps out every one, however long")
     parser.add_argument("--connection-timeout", type=float, default=30.0,
                         help="seconds an event waits for a free connection before giving up")
     parser.add_argument("--seed", type=int, default=1, help="seed, so a run can be repeated")

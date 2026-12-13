@@ -46,6 +46,11 @@ troubleshooting are in the `dev-environment` skill.
 - **CI must be green before a merge**, and only the user merges.
 - **Behaviour changes hit every server on deploy.** Changing counting, defaults or post layout needs a
   migration path for existing rows (`ADD COLUMN IF NOT EXISTS`) and a note on who is affected.
+- **Comments and docs describe the code as it is.** Code comments, docstrings (tests included), the
+  README and other docs say what the code does and why the design holds, in the present tense. Leave
+  out history and causes: no dates, incidents or outages, issue or PR numbers, and no "used to",
+  "before", "now" or "no longer". That history belongs in commit messages, PR descriptions and
+  `CHANGELOG.md`.
 - **Nothing new is stored about a member who opted out.** Any repository write of a `user_id` or
   `author_id` must leave members in `opted_out_member` out in the same SQL statement, unless it is a
   choice the member makes about themselves, and be added to `OptOutWriteGuardTests`. The details are in `production-check` under "Members who asked not to be

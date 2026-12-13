@@ -61,7 +61,7 @@ class TimeZoneTests(DatabaseTestCase):
                 mock.patch.object(utils, "reaction_count", five), \
                 mock.patch.object(utils, "create_post_view", no_embed), \
                 mock.patch.object(utils.datetime, "datetime", FixedDatetime):
-            await utils.post_hall_of_fame_message(message, bot, connection, 600, 5)
+            await utils.post_hall_of_fame_message(message, bot, utils.lend_connection(connection), 600, 5)
 
     def stored(self, message_id=1):
         return self.rows("SELECT created_at FROM hall_of_fame_message WHERE message_id = %s", (message_id,))[0][0]

@@ -443,7 +443,7 @@ class StopFeaturingTests(MemberDataDeletionTestCase):
         with mock.patch.object(utils, "create_embed", no_embed), \
                 mock.patch.object(utils, "reaction_count", five), \
                 mock.patch.object(utils, "create_post_view", no_embed):
-            await utils.post_hall_of_fame_message(message, bot, self.connection, SHARED * 10, 5)
+            await utils.post_hall_of_fame_message(message, bot, utils.lend_connection(self.connection), SHARED * 10, 5)
         stored = self.rows("SELECT author_id FROM hall_of_fame_message WHERE message_id = %s", (message_id,))
         return stored[0][0] if stored else None
 

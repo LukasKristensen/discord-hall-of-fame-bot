@@ -1,7 +1,7 @@
-"""Discord rate limits that last longer than the bot will wait (#113).
+"""Discord rate limits that last longer than the bot will wait.
 
 The bot sets max_ratelimit_timeout, so discord.py raises discord.RateLimited instead of sleeping out a
-long rate limit with a database connection held. RateLimited is not an HTTPException, so every place
+long rate limit. RateLimited is not an HTTPException, so every place
 that falls back on an HTTPException has to name it too, a command has to say what happened, and the
 reaction path has to log it once per server rather than once per reaction.
 """
@@ -113,7 +113,7 @@ class ReactionPathTests(MainTestCase):
     async def test_gives_the_connection_and_the_share_back(self):
         await self.react()
 
-        self.assertEqual(1, self.pool.returned)
+        self.assertEqual(self.pool.handed_out, self.pool.returned)
         self.assertEqual(0, main.server_reaction_slots.active_keys())
         self.assertFalse(main.connection_slots.locked())
 
@@ -136,8 +136,8 @@ class ReactionLogDeduplicationTests(unittest.IsolatedAsyncioTestCase):
             raise rate_limited(wait)
 
         with mock.patch.object(utils, "validate_message", validate):
-            await events.on_raw_reaction(types.SimpleNamespace(guild_id=guild_id), self.bot, FakeConnection(),
-                                         build_server(guild_id=guild_id))
+            await events.on_raw_reaction(types.SimpleNamespace(guild_id=guild_id), self.bot,
+                                         utils.lend_connection(FakeConnection()), build_server(guild_id=guild_id))
 
     async def test_one_line_per_server(self):
         for wait in (41.5, 57.25, 33.0):
@@ -172,7 +172,8 @@ class PostingTests(PostingTestCase):
         self.patch_repo()
 
     async def post(self):
-        await utils.post_hall_of_fame_message(FakeSourceMessage(), self.bot, FakeConnection(), TARGET_CHANNEL_ID, 5)
+        await utils.post_hall_of_fame_message(FakeSourceMessage(), self.bot, utils.lend_connection(FakeConnection()),
+                                            TARGET_CHANNEL_ID, 5)
 
     async def test_takes_the_post_back_and_leaves_it_to_the_reaction_path(self):
         with self.assertRaises(discord.RateLimited):
@@ -197,7 +198,7 @@ class ReplyContextTests(unittest.IsolatedAsyncioTestCase):
             reference=types.SimpleNamespace(message_id=5, type=discord.MessageReferenceType.default),
             channel=types.SimpleNamespace(fetch_message=fetch))
 
-        self.assertEqual((None, False), await board_post.reply_context(message, FakeConnection()))
+        self.assertEqual((None, False), await board_post.reply_context(message, utils.lend_connection(FakeConnection())))
 
 
 class RawComponentsTests(unittest.IsolatedAsyncioTestCase):
@@ -576,7 +577,7 @@ class SafetyTakeDownTests(SafetyRetryMixin, TakeDownTestCase):
         self.assertEqual([], self.logged)
 
     async def test_the_retry_holds_no_database_connection(self):
-        """In the reaction path, the reaction gives its connection back before the retry waits."""
+        """In the reaction path, no connection is out while the retry waits."""
         main_patches = [
             mock.patch.object(main, "server_classes", {GUILD_ID: build_server(guild_id=GUILD_ID)}),
             mock.patch.object(main, "connection_pool", FakePool()),
@@ -597,7 +598,7 @@ class SafetyTakeDownTests(SafetyRetryMixin, TakeDownTestCase):
             await main.handle_raw_reaction(types.SimpleNamespace(guild_id=GUILD_ID, message_id=10, channel_id=1,
                                                                  user_id=2, member=None), "on_raw_reaction_add")
 
-        self.assertEqual(1, main.connection_pool.returned)
+        self.assertEqual(main.connection_pool.handed_out, main.connection_pool.returned)
         self.assertFalse(main.connection_slots.locked())
         self.assertEqual([], self.post.edits, "still waiting on Discord")
         await self.settle()
@@ -622,7 +623,8 @@ class NewPostScanTests(SafetyRetryMixin, PostingTestCase):
         self.bot.http = types.SimpleNamespace(get_message=self.get_message)
 
     async def test_a_rate_limited_read_is_retried_and_the_flagged_post_taken_down(self):
-        await utils.post_hall_of_fame_message(FakeSourceMessage(), self.bot, FakeConnection(), TARGET_CHANNEL_ID, 5)
+        await utils.post_hall_of_fame_message(FakeSourceMessage(), self.bot, utils.lend_connection(FakeConnection()),
+                                            TARGET_CHANNEL_ID, 5)
         posted = self.target_channel.sent[0]
         self.assertEqual([], posted.edits)
         self.assertEqual(1, len(self.inserted), "the post is recorded, so it can be restored")
@@ -731,7 +733,8 @@ class CleanupFailureTests(PostingTestCase):
         self.target_channel.send = send
 
     async def post(self):
-        await utils.post_hall_of_fame_message(FakeSourceMessage(), self.bot, FakeConnection(), TARGET_CHANNEL_ID, 5)
+        await utils.post_hall_of_fame_message(FakeSourceMessage(), self.bot, utils.lend_connection(FakeConnection()),
+                                            TARGET_CHANNEL_ID, 5)
 
     async def test_the_original_error_is_still_logged(self):
         async def count_fails(*_args, **_kwargs):

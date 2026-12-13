@@ -37,7 +37,9 @@ description: Work through review feedback on a Hall of Fame pull request (Copilo
 1. Find the PR for the current branch and list its **unresolved** review threads and its reviews.
 2. Read the code behind each finding and decide: fix, or reply with why not.
 3. Fix, adding or adjusting a unit test for each behaviour change, and run the suite (see
-   `dev-environment`).
+   `dev-environment`). Comments and docstrings you add describe the code as it is, never the review,
+   issue or incident that led to the change: no dates, issue or PR numbers, or "used to". That goes in
+   the commit message and the thread reply.
 4. When the user asks, commit (subject in the imperative, body as a bullet list of the fixes) and push.
 5. Reply in each thread in one or two sentences, ending with "Fixed in `<sha>`". When an Auto-fix event
    triggered the work, end with the footer that event asks for.

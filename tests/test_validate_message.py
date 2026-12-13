@@ -278,7 +278,7 @@ class GateTestCase(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(patcher.stop)
 
     async def run_gate(self, config=None):
-        await utils.validate_message(FakeReactionEvent(), self.bot, connection=object(),
+        await utils.validate_message(FakeReactionEvent(), self.bot, borrow_connection=utils.lend_connection(object()),
                                      server_config=config if config is not None else server_config())
 
     def assertDidNothing(self):
@@ -352,7 +352,7 @@ class BoardChannelTests(GateTestCase):
         self.build()
 
         await utils.validate_message(self.in_the_board(message_author_id=BOT_USER_ID), self.bot,
-                                     connection=object(), server_config=server_config())
+                                     borrow_connection=utils.lend_connection(object()), server_config=server_config())
         self.assertDidNothing()
         self.assertEqual([], self.target_channel.fetched)
 
@@ -360,7 +360,7 @@ class BoardChannelTests(GateTestCase):
         """A reaction removal carries no author, so the post is fetched to find out."""
         self.build_board_message(BOT_USER_ID)
 
-        await utils.validate_message(self.in_the_board(), self.bot, connection=object(),
+        await utils.validate_message(self.in_the_board(), self.bot, borrow_connection=utils.lend_connection(object()),
                                      server_config=server_config())
         self.assertFalse(self.post.called)
 
@@ -369,7 +369,7 @@ class BoardChannelTests(GateTestCase):
         self.build_board_message(AUTHOR_ID)
 
         await utils.validate_message(self.in_the_board(message_author_id=AUTHOR_ID), self.bot,
-                                     connection=object(), server_config=server_config())
+                                     borrow_connection=utils.lend_connection(object()), server_config=server_config())
         self.assertTrue(self.post.called)
 
 
