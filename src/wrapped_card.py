@@ -58,7 +58,10 @@ LOYAL_VISITS = 3
 # The bars the card draws in inline code: this many pieces, filled and empty
 BAR_WIDTH = 10
 BAR_FILLED, BAR_EMPTY = "▰", "▱"
-# The month chart: a block per month, taller for more posts, a dot for none
+# The month chart's bars are shorter, so two months fit side by side on a phone
+MONTH_BAR_WIDTH = 8
+# Pads inside a month's chip: a no-break space, which Discord never collapses or trims
+PAD = " "
 # The fame rate's bars say how many times the server's rate it is from this many on
 FAME_TIMES_FROM = 2
 # A member is told their top percentage only up to this, since being in the bottom half is nothing to share
@@ -492,12 +495,12 @@ def counted(count: int, noun: str) -> str:
     return f"{count:,} {noun}" if count == 1 else f"{count:,} {noun}s"
 
 
-def bar(value: float, top: float) -> str:
-    """A bar of BAR_WIDTH pieces filled in proportion to the top value, with at least one for anything above none"""
+def bar(value: float, top: float, width: int = BAR_WIDTH) -> str:
+    """A bar of width pieces filled in proportion to the top value, with at least one for anything above none"""
     filled = 0
     if value > 0 and top > 0:
-        filled = min(BAR_WIDTH, max(1, round(BAR_WIDTH * value / top)))
-    return BAR_FILLED * filled + BAR_EMPTY * (BAR_WIDTH - filled)
+        filled = min(width, max(1, round(width * value / top)))
+    return BAR_FILLED * filled + BAR_EMPTY * (width - filled)
 
 
 def fame_lines(summary: Summary, name: str) -> list[str]:
@@ -670,18 +673,22 @@ def places_lines(summary: Summary) -> list[str]:
 
 def month_chart(dated: list[dict]) -> str:
     """
-    The year's posts a line per month, from the first month with a post to the last, each with a bar like the fans'.
-    Bars, not columns over the months' initials: the column blocks are seldom in Discord's code font, so they come
-    from a wider one and drift off their months, while bars of the same length start and end level
+    The year's posts a bar per month, January to June down the left and July to December down the right. Each
+    month is one chip of the same number of characters, its count padded, so the right column starts level on
+    every line. Bars, not columns over the months' initials: the column blocks are seldom in Discord's code font,
+    so they come from a wider one and drift off their months
     """
     per_month = Counter(post["written"].month for post in dated)
     top = max(per_month.values())
-    lines = []
-    for month in range(min(per_month), max(per_month) + 1):
+    digits = len(str(top))
+
+    def cell(month: int) -> str:
         count = per_month.get(month, 0)
-        lines.append(messages.WRAPPED_MONTH_LINE.format(month=calendar.month_abbr[month], bar=bar(count, top),
-                                                        count=count or "").rstrip())
-    return "\n".join(lines)
+        return messages.WRAPPED_MONTH_CELL.format(month=calendar.month_abbr[month],
+                                                  bar=bar(count, top, MONTH_BAR_WIDTH),
+                                                  count=(str(count) if count else "").rjust(digits, PAD))
+
+    return "\n".join(f"{cell(month)}  {cell(month + 6)}" for month in range(1, 7))
 
 
 def hour_timestamp(hour: int, year: int) -> str:

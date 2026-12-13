@@ -333,7 +333,8 @@ class WalkCardTests(unittest.TestCase):
         """Three posts in March of the year, at 20:00 UTC; the 2024 post is not counted"""
         text = texts(self.card(walk()))
 
-        self.assertIn(messages.WRAPPED_WALK_LIGHTS + "\n`Mar` `▰▰▰▰▰▰▰▰▰▰` 3\n", text)
+        self.assertIn("\n`Mar ▰▰▰▰▰▰▰▰ 3`  `Sep ▱▱▱▱▱▱▱▱  `\n", text)
+        self.assertIn(messages.WRAPPED_WALK_LIGHTS + "\n`Jan ", text)
         self.assertIn(" · ".join([messages.WRAPPED_WALK_BUSIEST.format(month="March", posts=3), "Fridays",
                                   messages.WRAPPED_WALK_HOUR.format(time=wrapped_card.hour_timestamp(20, YEAR)),
                                   messages.WRAPPED_WALK_RUN.format(days="3 days")]), text)
@@ -453,22 +454,28 @@ class BarTests(unittest.TestCase):
         self.assertEqual("▱" * wrapped_card.BAR_WIDTH, wrapped_card.bar(0, 5))
         self.assertEqual("▱" * wrapped_card.BAR_WIDTH, wrapped_card.bar(3, 0))
 
-    def test_the_month_chart_has_longer_bars_for_more_posts(self):
-        """From January to December, the months between with empty bars"""
+    def test_the_month_chart_is_two_columns_of_half_years(self):
+        """January to June down the left, July to December down the right, longer bars for more posts"""
         dated = [{"written": at(month, day)} for month, day in ((1, 1), (1, 2), (1, 3), (1, 4), (6, 1), (12, 1),
                                                                 (12, 2))]
+        none = "▱" * wrapped_card.MONTH_BAR_WIDTH
 
-        self.assertEqual(["`Jan` `▰▰▰▰▰▰▰▰▰▰` 4", "`Feb` `▱▱▱▱▱▱▱▱▱▱`", "`Mar` `▱▱▱▱▱▱▱▱▱▱`",
-                          "`Apr` `▱▱▱▱▱▱▱▱▱▱`", "`May` `▱▱▱▱▱▱▱▱▱▱`", "`Jun` `▰▰▱▱▱▱▱▱▱▱` 1",
-                          "`Jul` `▱▱▱▱▱▱▱▱▱▱`", "`Aug` `▱▱▱▱▱▱▱▱▱▱`", "`Sep` `▱▱▱▱▱▱▱▱▱▱`",
-                          "`Oct` `▱▱▱▱▱▱▱▱▱▱`", "`Nov` `▱▱▱▱▱▱▱▱▱▱`", "`Dec` `▰▰▰▰▰▱▱▱▱▱` 2"],
+        self.assertEqual([f"`Jan ▰▰▰▰▰▰▰▰ 4`  `Jul {none}  `",
+                          f"`Feb {none}  `  `Aug {none}  `",
+                          f"`Mar {none}  `  `Sep {none}  `",
+                          f"`Apr {none}  `  `Oct {none}  `",
+                          f"`May {none}  `  `Nov {none}  `",
+                          "`Jun ▰▰▱▱▱▱▱▱ 1`  `Dec ▰▰▰▰▱▱▱▱ 2`"],
                          wrapped_card.month_chart(dated).split("\n"))
 
-    def test_the_month_chart_runs_from_the_first_month_with_a_post_to_the_last(self):
-        dated = [{"written": at(month, 1)} for month in (4, 6, 6)]
+    def test_every_month_chip_is_as_long_so_the_right_column_starts_level(self):
+        """Counts are padded to the widest count, here two digits"""
+        dated = [{"written": at(3, 1)}] * 12 + [{"written": at(4, 1)}] * 3
+        lines = wrapped_card.month_chart(dated).split("\n")
 
-        self.assertEqual(["`Apr` `▰▰▰▰▰▱▱▱▱▱` 1", "`May` `▱▱▱▱▱▱▱▱▱▱`", "`Jun` `▰▰▰▰▰▰▰▰▰▰` 2"],
-                         wrapped_card.month_chart(dated).split("\n"))
+        self.assertEqual({len(line.split("  ")[0]) for line in lines} | {len(line.split("  ")[1]) for line in lines},
+                         {len("`Mar ▰▰▰▰▰▰▰▰ 12`")})
+        self.assertIn("`Apr ▰▰▱▱▱▱▱▱  3`", lines[3])
 
     def test_the_hour_is_a_discord_timestamp(self):
         self.assertEqual(timestamp(datetime.datetime(YEAR, 12, 1, 23, tzinfo=datetime.timezone.utc), "t"),

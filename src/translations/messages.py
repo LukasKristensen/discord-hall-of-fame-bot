@@ -428,8 +428,8 @@ WRAPPED_NOTE_SAME_RANK = "same rank as {year}"
 WRAPPED_NOTE_WAIT = "{time} is a typical post's wait"
 # A bar in inline code, then the count and who it is
 WRAPPED_BAR_LINE = "`{bar}` {count} {member}"
-# A month's posts in the chart of the year
-WRAPPED_MONTH_LINE = "`{month}` `{bar}` {count}"
+# A month's posts in the chart of the year, one chip; the space before the count is a no-break space, so it stays
+WRAPPED_MONTH_CELL = "`{month} {bar} {count}`"
 WRAPPED_WALK_FANS = "### Fans who stopped to look"
 WRAPPED_WALK_LOYAL = "-# loyal fans {count} · came back 3+ times"
 WRAPPED_WALK_FAN_OF = "### Stars {name} visited"
