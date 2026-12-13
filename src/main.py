@@ -363,6 +363,17 @@ async def on_ready():
 
         for key, value in new_server_classes_dict.items():
             server_classes[key] = value
+
+        # Runs once the guilds are cached, so a custom emoji stored as :name: resolves too. A failure
+        # here leaves the whitelists as stored and does not stop the bot from loading
+        try:
+            async with get_db_connection(connection_pool) as connection:
+                converted = await events.convert_whitelist_shortcodes(bot, connection, server_classes)
+            if converted:
+                await utils.logging(bot, f"Converted shortcodes in the whitelist of {converted} servers",
+                                    log_level=log_type.SYSTEM)
+        except Exception as e:
+            await utils.logging(bot, f"Error converting whitelist shortcodes: {e}", log_level=log_type.CRITICAL)
         bot_loaded = True
 
         await utils.logging(bot, f"Loaded a total of {len(server_classes)} servers")
@@ -821,7 +832,7 @@ async def whitelist_emoji(interaction: discord.Interaction, emoji: str):
     if server_class is None:
         return
 
-    parsed = validation.parse_emojis(emoji, guild_custom_emojis(interaction.guild))
+    parsed = validation.parse_emojis(emoji, validation.guild_custom_emojis(interaction.guild))
     if not parsed:
         await send_error(interaction, messages.WHITELIST_NOTHING_GIVEN)
         await utils.logging(bot, f"Whitelist emoji command used in a server "
@@ -886,14 +897,6 @@ async def whitelist_emoji(interaction: discord.Interaction, emoji: str):
 discord_message_limit = 2000
 
 
-def guild_custom_emojis(guild) -> dict[str, str]:
-    """
-    :return: The server's own custom emojis, name to tag, so a member who types :name: gets the emoji.
-             They come from Discord's cache, so this costs no API call
-    """
-    return {custom.name: str(custom) for custom in (getattr(guild, "emojis", None) or [])}
-
-
 @tree.command(
     name="unwhitelist_emoji",
     description="Unwhitelist an emoji for the server if custom emoji check logic is enabled")
@@ -906,7 +909,7 @@ async def unwhitelist_emoji(interaction: discord.Interaction, emoji: str):
 
     async with get_db_connection(connection_pool) as connection:
         whitelist = server_config_repo.get_parameter_value(connection, interaction.guild_id, "whitelisted_emojis") or []
-        entry = validation.find_in_whitelist(whitelist, emoji, guild_custom_emojis(interaction.guild))
+        entry = validation.find_in_whitelist(whitelist, emoji, validation.guild_custom_emojis(interaction.guild))
 
         if entry is not None:
             whitelist.remove(entry)

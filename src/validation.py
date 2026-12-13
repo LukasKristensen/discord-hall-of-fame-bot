@@ -126,6 +126,35 @@ def parse_emojis(raw: str, custom_emojis: dict[str, str] | None = None) -> list[
     return parsed
 
 
+def guild_custom_emojis(guild) -> dict[str, str]:
+    """
+    :return: The server's own custom emojis, name to tag, so :name: finds them. They come from
+             Discord's cache, so this costs no API call
+    """
+    return {custom.name: str(custom) for custom in (getattr(guild, "emojis", None) or [])}
+
+
+def convert_stored_shortcodes(whitelist, custom_emojis: dict[str, str] | None = None) -> list[str]:
+    """
+    A stored whitelist with every entry made only of shortcodes, such as :fire: or ":fire: :heart:",
+    split into the emojis they name, since a reaction never matches shortcode text. A shortcode that
+    names no emoji this bot or the server knows stays as it is, so /troubleshoot and /get_server_config
+    flag it. Every other entry is kept as it is, and each entry is kept once, in the order stored.
+    :param whitelist: A server's stored whitelist
+    :param custom_emojis: The server's own custom emojis, name to tag
+    :return: The converted whitelist, equal to the stored one when nothing needs converting
+    """
+    converted = []
+    for entry in whitelist or []:
+        entry = str(entry)
+        parsed = parse_emojis(entry, custom_emojis)
+        only_shortcodes = bool(parsed) and all(_shortcode_pattern.fullmatch(piece.typed) for piece in parsed)
+        for piece in ([piece.emoji or piece.typed for piece in parsed] if only_shortcodes else [entry]):
+            if piece not in converted:
+                converted.append(piece)
+    return converted
+
+
 def dead_whitelist_entries(whitelist) -> list[str]:
     """
     :param whitelist: A server's whitelist

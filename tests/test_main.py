@@ -1860,7 +1860,7 @@ class FirstLoginTests(MainTestCase):
         self.patch(main.events, "check_for_new_server_classes", lambda *_args: self.new_servers())
         self.patch(main, "bot", types.SimpleNamespace(user="Hall Of Fame", add_view=lambda _view: None,
                                                       add_dynamic_items=lambda *_items: None,
-                                                      guilds=[types.SimpleNamespace(member_count=40)]))
+                                                      guilds=[types.SimpleNamespace(id=GUILD_ID, member_count=40, emojis=[])]))
         self.patch(main, "connection_pool", FakePool())
         self.patch(main, "setup_databases", lambda _connection: None)
         self.patch(main.server_config_repo, "get_server_classes", lambda _connection: {GUILD_ID: build_server()})
@@ -1887,6 +1887,30 @@ class FirstLoginTests(MainTestCase):
         await main.on_ready()
 
         self.assertEqual(["daily"], self.started)
+
+    async def test_converts_shortcodes_in_a_loaded_whitelist(self):
+        writes = []
+        self.patch(main.server_config_repo, "get_server_classes",
+                   lambda _connection: {GUILD_ID: build_server(whitelisted_emojis=[":fire:"])})
+        self.patch(main.server_config_repo, "update_server_config_param",
+                   lambda guild_id, name, value, _connection: writes.append((guild_id, name, value)))
+
+        await main.on_ready()
+
+        self.assertEqual([(GUILD_ID, "whitelisted_emojis", ["\U0001F525"])], writes)
+        self.assertEqual(["\U0001F525"], main.server_classes[GUILD_ID].whitelisted_emojis)
+
+    async def test_a_failed_conversion_does_not_stop_the_bot_loading(self):
+        async def fail(*_args):
+            raise RuntimeError("database went away")
+
+        self.patch(main.events, "convert_whitelist_shortcodes", fail)
+
+        await main.on_ready()
+
+        self.assertTrue(main.bot_loaded)
+        self.assertEqual(["presence", "daily"], self.started)
+        self.assertTrue(any("Error converting whitelist shortcodes" in entry for entry in self.logged))
 
 
 class DailyTaskTests(MainTestCase):

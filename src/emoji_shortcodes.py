@@ -13,8 +13,7 @@ would load on every start for one command.
 
 The names are Discord's own. Each value is written the way Discord reports that emoji on a reaction:
 the fully-qualified form, so the emojis Unicode shows as text by default carry U+FE0F.
-src/migrations/20261212_whitelist_shortcodes.sql holds its own copy of this table, and a test checks
-the two never disagree.
+The same table converts shortcode text already in a stored whitelist when the bot starts.
 """
 
 SHORTCODES = {

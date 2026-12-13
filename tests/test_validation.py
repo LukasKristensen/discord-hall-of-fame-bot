@@ -6,16 +6,10 @@ exactly how Discord writes an emoji never matches anything, and the server quiet
 at once, and refuses anything that is not an emoji.
 """
 
-import pathlib
-import re
 import unittest
 
 import emoji_shortcodes
 import validation
-
-MIGRATION = (pathlib.Path(__file__).resolve().parent.parent / "src" / "migrations"
-             / "20261212_whitelist_shortcodes.sql")
-
 
 def emojis(raw, custom_emojis=None):
     return [piece.emoji for piece in validation.parse_emojis(raw, custom_emojis)]
@@ -114,22 +108,44 @@ class ShortcodeTableTests(unittest.TestCase):
         for name in emoji_shortcodes.SHORTCODES:
             self.assertEqual(name.lower(), name)
 
-    def test_the_migration_converts_shortcodes_the_same_way(self):
-        """
-        The migration converts stored rows and cannot import Python, so it holds its own copy of the table.
-        The Python table may hold more shortcodes than the copy, but the two must never disagree.
-        """
-        sql = MIGRATION.read_text(encoding="utf-8")
-        rows = re.findall(r"\('([^']+)', U&'([^']+)'\)", sql)
+class ConvertStoredShortcodesTests(unittest.TestCase):
+    """A stored whitelist is converted when the bot starts, so shortcode text matches reactions."""
 
-        def unescape(text):
-            return re.sub(r"\\\+([0-9A-F]{6})", lambda match: chr(int(match.group(1), 16)), text)
+    def test_turns_each_shortcode_entry_into_the_emoji(self):
+        self.assertEqual(["\U0001F525", "\u2764\ufe0f"],
+                         validation.convert_stored_shortcodes([":fire:", ":heart:"]))
 
-        migration = {name: unescape(value) for name, value in rows}
-        self.assertGreater(len(migration), 100)
-        for name, emoji in migration.items():
-            with self.subTest(name=name):
-                self.assertEqual(emoji_shortcodes.SHORTCODES.get(name), emoji)
+    def test_splits_an_entry_of_several_shortcodes(self):
+        self.assertEqual(["\U0001F525", "\u2B50", "\U0001F602"],
+                         validation.convert_stored_shortcodes([":fire: :star:,:joy:"]))
+
+    def test_keeps_each_emoji_once_in_the_order_stored(self):
+        self.assertEqual(["\U0001F525", "\u2B50"],
+                         validation.convert_stored_shortcodes(["\U0001F525", ":star: :fire:", ":star:"]))
+
+    def test_leaves_a_whitelist_of_emojis_as_it_is(self):
+        whitelist = ["\U0001F525", "\u2764\ufe0f", "<:pepe:123456789012345678>"]
+
+        self.assertEqual(whitelist, validation.convert_stored_shortcodes(whitelist))
+
+    def test_an_unknown_shortcode_stays_as_it_is(self):
+        self.assertEqual([":not_an_emoji_name:", "\U0001F525"],
+                         validation.convert_stored_shortcodes([":not_an_emoji_name: :fire:"]))
+
+    def test_a_custom_emoji_by_name_resolves_through_the_server(self):
+        custom = {"pepe": "<:pepe:123456789012345678>"}
+
+        self.assertEqual(["<:pepe:123456789012345678>"], validation.convert_stored_shortcodes([":pepe:"], custom))
+
+    def test_entries_that_are_not_only_shortcodes_are_kept(self):
+        whitelist = ["fire", ":fire:abc", "\U0001F525\U0001F602"]
+
+        self.assertEqual(whitelist, validation.convert_stored_shortcodes(whitelist))
+
+    def test_converting_twice_changes_nothing(self):
+        once = validation.convert_stored_shortcodes([":fire: :heart:", ":unknown_name:"])
+
+        self.assertEqual(once, validation.convert_stored_shortcodes(once))
 
 
 class DeadWhitelistEntriesTests(unittest.TestCase):
