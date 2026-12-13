@@ -316,6 +316,15 @@ class WalkCardTests(unittest.TestCase):
         self.assertIn("`#8` posts\n", text)
         self.assertNotIn("top ", text)
 
+    def test_no_rank_for_a_number_the_member_has_none_of(self):
+        """Reactions to their own posts are not reactions received, so this member received none"""
+        text = texts(self.card(walk(), users_fans=json.dumps({str(USER_ID): 4}),
+                               user_ranks=json.dumps({"hallOfFameMessagePosts": 1, "usersFans": 2})))
+
+        self.assertIn("`#1` posts", text)
+        self.assertNotIn("received ·", text)
+        self.assertNotIn("`#2` received", text)
+
     def test_a_rank_in_the_bottom_half_here_keeps_its_worldwide_percentage(self):
         text = texts(self.card(walk(global_places={"hallOfFameMessagePosts": (4, 1000)}),
                                user_ranks=json.dumps({"hallOfFameMessagePosts": 8})))
