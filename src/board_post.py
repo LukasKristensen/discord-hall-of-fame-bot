@@ -334,14 +334,13 @@ def written_links(content: str) -> dict[str, bool]:
 def preview_is_spoiler(message_embed, links: dict[str, bool]) -> bool:
     """
     Whether a link preview is hidden behind a spoiler, as its link is in the message. The preview's url is the
-    link as written. Where Discord gives it another way, such as with a slash added at the end or as the page's
-    own link, it is matched to no written link, and the preview is covered if any link in the message is
+    link as written, matched with or without a slash at the end, and covered if any way it is written is in a
+    spoiler. Where Discord gives the page's own link instead, it is matched to no written link, and the preview
+    is covered if any link in the message is
     """
-    url = getattr(message_embed, "url", None) or ""
-    for written, inside in links.items():
-        if url == written or url.rstrip("/") == written.rstrip("/"):
-            return inside
-    return any(links.values())
+    url = (getattr(message_embed, "url", None) or "").rstrip("/")
+    matched = [inside for written, inside in links.items() if written.rstrip("/") == url]
+    return any(matched) if matched else any(links.values())
 
 
 def preview_media(source):

@@ -338,6 +338,13 @@ class LinkPreviewSpoilerTests(unittest.TestCase):
         self.assertEqual([False, True], self.spoilers("https://news.example/a ||https://i.example/b.png||",
                                                       "https://news.example/a/", "https://i.example/b.png"))
 
+    def test_a_link_written_with_and_without_a_slash_is_covered_if_either_is_spoilered(self):
+        for content in ("https://news.example/a/ ||https://news.example/a||",
+                        "||https://news.example/a|| https://news.example/a/"):
+            for url in ("https://news.example/a", "https://news.example/a/"):
+                with self.subTest(content=content, url=url):
+                    self.assertEqual([True], self.spoilers(content, url))
+
     def test_a_preview_matched_to_no_link_is_covered_when_any_link_is(self):
         """Discord may give a preview the page's own link, which the message never wrote"""
         self.assertEqual([True], self.spoilers("||https://short.example/x||", "https://pages.example/full-x"))
