@@ -4,7 +4,8 @@ Listing cases one by one missed the crossings: a reply to a GIF quoted its raw l
 previews were only ever tested apart, and a message with an attachment dropped its link preview. So every kind
 of message below is crossed with every reply target, every two kinds of media are mixed into one message, and
 each post is checked against what must hold for all of them: every piece of the message and the one it answers
-can be recognised, a link never shows next to the picture standing in for it, spoilers stay covered, media
+can be recognised, a link never shows next to the picture standing in for it, spoilers stay covered and
+nothing else is covered, media
 Discord flagged is never shown from a reply, nothing of a member who asked not to be featured appears, and the
 post stays inside Discord's limits.
 
@@ -27,6 +28,11 @@ OPTED_OUT_ID = 66
 TENOR_PAGE = "https://tenor.com/view/the-big-leagues-gif-1592824968"
 TENOR_MP4 = "https://media.tenor.com/8d3ZrTvq4f0AAAPo/the-big-leagues.mp4"
 TENOR_GIF = "the-big-leagues.gif"
+SECRET_TENOR_PAGE = "https://tenor.com/view/plot-twist-gif-2718281828"
+SECRET_TENOR_MP4 = "https://media.tenor.com/q1w2e3r4AAAPo/plot-twist.mp4"
+# Media a post shows behind a spoiler, as the message shows it: a spoilered attachment, and the preview of a link
+# written inside a spoiler. Every other picture and video is shown uncovered
+COVERED = ("finale.png", "plot-twist.gif", "secret.png", "hidden.png", "reveal.webm")
 CONFIG = {"custom_emoji_check_logic": False, "whitelisted_emojis": []}
 # Discord's limits on one Components V2 message
 MAX_COMPONENTS = 40
@@ -132,6 +138,18 @@ KINDS = {
                                                           video=TENOR_MP4)], **k), [TENOR_GIF], []),
     "gif with words": (lambda **k: Message(f"so true {TENOR_PAGE}", embeds=[embed(
         "gifv", url=TENOR_PAGE, thumbnail="https://media.tenor.com/x.png", video=TENOR_MP4)], **k), [TENOR_GIF], ["so true"]),
+    "spoilered gif": (lambda **k: Message(f"||{SECRET_TENOR_PAGE}||", embeds=[embed(
+        "gifv", url=SECRET_TENOR_PAGE, thumbnail="https://media.tenor.com/y.png", video=SECRET_TENOR_MP4)], **k),
+                      ["plot-twist.gif"], []),
+    "spoilered image link": (lambda **k: Message("||https://i.example/secret.png||", embeds=[
+        embed("image", url="https://i.example/secret.png")], **k), ["secret.png"], []),
+    "open and spoilered links": (lambda **k: Message("https://i.example/open.png ||https://i.example/hidden.png||",
+                                                     embeds=[embed("image", url="https://i.example/open.png"),
+                                                             embed("image", url="https://i.example/hidden.png")], **k),
+                                 ["open.png", "hidden.png"], []),
+    "spoilered video file link": (lambda **k: Message("ending ||https://files.example/reveal.webm||", embeds=[embed(
+        "video", url="https://files.example/reveal.webm", video="https://files.example/reveal.webm")], **k),
+                                  ["reveal.webm"], ["ending"]),
     "video file link": (lambda **k: Message("https://files.example/clip.webm", embeds=[embed(
         "video", url="https://files.example/clip.webm", thumbnail="https://files.example/clip.jpg",
         video="https://files.example/clip.webm")], **k), ["clip.webm"], []),
@@ -247,8 +265,9 @@ class PostMatrixTests(unittest.TestCase):
         for word in words:
             self.assertIn(word, all_text)
         for item in items:
-            if "finale.png" in item["media"]["url"]:
-                self.assertTrue(item["spoiler"], "a spoiler shown uncovered")
+            covered = any(name in item["media"]["url"] for name in COVERED)
+            self.assertEqual(covered, item.get("spoiler", False),
+                             f"{item['media']['url']} {'shown uncovered' if covered else 'covered'}")
 
         # A link that is the whole message never shows on a line of its own: its picture stands in for it
         lines = [line.removeprefix(">>> ").strip() for text in texts(payload) for line in text.split("\n")]
@@ -288,6 +307,59 @@ class PostMatrixTests(unittest.TestCase):
             if word != board_post.messages.POST_FORWARDED:
                 self.assertTrue(any(word in text for text in ordered[name_at:]),
                                 f"{word!r} is not under the name of who wrote it")
+
+
+class LinkPreviewSpoilerTests(unittest.TestCase):
+    """Which link previews are covered, link by link, where the matrix's messages cannot show it"""
+
+    def spoilers(self, content, *urls):
+        message = Message(content, embeds=[embed("image", url=url) for url in urls])
+        return board_post.preview_media(message)[2]
+
+    def test_a_link_without_a_spoiler_is_uncovered(self):
+        self.assertEqual([False], self.spoilers("look https://i.example/a.png", "https://i.example/a.png"))
+
+    def test_only_the_spoilered_link_is_covered(self):
+        self.assertEqual([True, False], self.spoilers("||https://i.example/a.png|| then https://i.example/b.png",
+                                                      "https://i.example/a.png", "https://i.example/b.png"))
+
+    def test_a_spoiler_with_words_around_the_link(self):
+        self.assertEqual([True], self.spoilers("||the ending: https://i.example/a.png !||", "https://i.example/a.png"))
+
+    def test_a_spoiler_over_several_lines(self):
+        self.assertEqual([True, True], self.spoilers("||first https://i.example/a.png\nthen https://i.example/b.png||",
+                                                     "https://i.example/a.png", "https://i.example/b.png"))
+
+    def test_a_link_written_both_ways_is_covered(self):
+        self.assertEqual([True], self.spoilers("https://i.example/a.png ||https://i.example/a.png||",
+                                               "https://i.example/a.png"))
+
+    def test_a_slash_added_at_the_end_still_matches(self):
+        self.assertEqual([False, True], self.spoilers("https://news.example/a ||https://i.example/b.png||",
+                                                      "https://news.example/a/", "https://i.example/b.png"))
+
+    def test_a_link_written_with_and_without_a_slash_is_covered_if_either_is_spoilered(self):
+        for content in ("https://news.example/a/ ||https://news.example/a||",
+                        "||https://news.example/a|| https://news.example/a/"):
+            for url in ("https://news.example/a", "https://news.example/a/"):
+                with self.subTest(content=content, url=url):
+                    self.assertEqual([True], self.spoilers(content, url))
+
+    def test_a_preview_matched_to_no_link_is_covered_when_any_link_is(self):
+        """Discord may give a preview the page's own link, which the message never wrote"""
+        self.assertEqual([True], self.spoilers("||https://short.example/x||", "https://pages.example/full-x"))
+        self.assertEqual([False], self.spoilers("https://short.example/x", "https://pages.example/full-x"))
+
+    def test_bars_that_close_no_spoiler_cover_nothing(self):
+        self.assertEqual([False], self.spoilers("a || b https://i.example/a.png", "https://i.example/a.png"))
+
+    def test_the_post_covers_only_the_spoilered_preview(self):
+        message = Message("https://i.example/open.png ||https://i.example/hidden.png||",
+                          embeds=[embed("image", url="https://i.example/open.png"),
+                                  embed("image", url="https://i.example/hidden.png")])
+        items, _stickers, _replaces = board_post.message_media(message)
+        self.assertEqual([("https://i.example/open.png", False), ("https://i.example/hidden.png", True)],
+                         [(item.media.url, item.spoiler) for item in items])
 
 
 if __name__ == "__main__":
