@@ -254,8 +254,9 @@ def on_off(value: bool) -> str:
     return "On" if value else "Off"
 
 
-# Settings that change whose numbers count in everyone's totals across servers
-GLOBAL_TOTALS_SETTINGS = {"count_in_global_profiles"}
+# Settings that change everyone's totals across servers: whose numbers count, and whether members' reactions to
+# their own posts count in them
+GLOBAL_TOTALS_SETTINGS = {"count_in_global_profiles", "include_author_in_reaction_calculation"}
 
 
 async def update_setting(interaction: discord.Interaction, parameter: str, value, label: str,

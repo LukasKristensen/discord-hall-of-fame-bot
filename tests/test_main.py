@@ -2460,7 +2460,7 @@ class SettingsFormTests(CommandTestCase):
         await main.save_settings(interaction, self.chosen(**overrides), list(errors))
         return interaction
 
-    async def test_only_counting_across_servers_forgets_everyones_kept_wrapped_totals(self):
+    async def test_only_settings_that_change_everyones_totals_forget_the_kept_wrapped_totals(self):
         forgotten = []
         self.patch(main.wrapped_card, "forget_global_totals", lambda: forgotten.append(True))
         await self.send(allow_messages_in_hof_channel=not self.server.allow_messages_in_hof_channel)
@@ -2468,6 +2468,9 @@ class SettingsFormTests(CommandTestCase):
 
         await self.send(count_in_global_profiles=not self.server.count_in_global_profiles)
         self.assertEqual([True], forgotten)
+
+        await self.send(include_author_in_reaction_calculation=not self.server.include_author_in_reaction_calculation)
+        self.assertEqual([True, True], forgotten)
 
     async def test_the_form_holds_five_questions_filled_in_with_the_current_settings(self):
         """Discord allows five components in a form, so the whitelist keeps its own commands."""
