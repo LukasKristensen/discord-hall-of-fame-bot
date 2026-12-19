@@ -98,12 +98,13 @@ def lock_fan_lists(cursor):
     cursor.execute("SELECT pg_advisory_xact_lock(%s)", (FAN_LISTS_LOCK,))
 
 
-def insert_hof_wrapped(connection, guild_id, user_id, year, reaction_count, hof_message_posts, most_used_channels, most_used_emojis, most_reacted_post_message_id, most_reacted_post_channel_id, most_reacted_post_reaction_count, fan_of_users, users_fans, user_ranks, messages_sent=None):
+def insert_hof_wrapped(connection, guild_id, user_id, year, reaction_count, hof_message_posts, most_used_channels, most_used_emojis, most_reacted_post_message_id, most_reacted_post_channel_id, most_reacted_post_reaction_count, fan_of_users, users_fans, user_ranks, messages_sent=None, commit: bool = True):
     """
     Save a member's Wrapped for a guild and year. Nothing is saved for a member who asked not to be
     featured, and they are taken out of the fan lists, whoever calls this, since a Wrapped records whose
     posts members reacted to. The opt-out list is read after the fan lists lock is held, so an opt-out
     that commits while this waits is seen
+    :param commit: False to leave the commit to the caller, as when a server's rows are saved together
     """
     cursor = connection.cursor()
     lock_fan_lists(cursor)
@@ -144,7 +145,8 @@ def insert_hof_wrapped(connection, guild_id, user_id, year, reaction_count, hof_
      "most_reacted_post_channel_id": most_reacted_post_channel_id,
      "most_reacted_post_reaction_count": most_reacted_post_reaction_count, "fan_of_users": fan_of_users,
      "users_fans": users_fans, "user_ranks": user_ranks, "messages_sent": messages_sent})
-    connection.commit()
+    if commit:
+        connection.commit()
     cursor.close()
 
 def get_hof_wrapped(connection, guild_id, user_id, year):

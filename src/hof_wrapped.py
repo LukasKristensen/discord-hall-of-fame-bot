@@ -1,7 +1,8 @@
 import asyncio
+import collections
+import contextlib
 import discord as discord
 import message_reactions
-from discord.ext import commands
 import datetime
 from repositories import opt_out_repo, hof_wrapped_repo, hall_of_fame_message_repo, server_config_repo, hof_wrapped_guild_status_repo
 import psycopg2
@@ -14,7 +15,7 @@ import utils
 from constants import version
 from enums import command_refs
 from translations import messages
-# Named apart from discord.ext.commands, which this module also uses for the Bot in its manual run
+# Named apart from discord.ext.commands, the name discord.py's own commands go by
 import commands as commands_module
 import wrapped_card
 
@@ -42,6 +43,8 @@ class ServerWrapped:
         self.reaction_config = None
         # The channels and threads already found, so an archived thread is asked of Discord once, not once per post
         self.channels = {}
+        # How many of the year's posts were left out, by why, for the log
+        self.skipped = collections.Counter()
 
 
 class User:
@@ -199,9 +202,11 @@ async def process_hof_messages_from_db(run: ServerWrapped, guild: discord.Guild,
         # A post whose author was removed by deleting their data on /my_data is credited to nobody,
         # even though Discord still knows who wrote it
         if message['author_id'] == hall_of_fame_message_repo.NO_AUTHOR_ID:
+            run.skipped[SKIPPED_NO_AUTHOR] += 1
             continue
         # Not fetched at all for a member who is left out, such as one who asked not to be featured
         if message['author_id'] not in users:
+            run.skipped[SKIPPED_LEFT_OUT] += 1
             continue
         channel_id = message['channel_id']
         message_id = message['message_id']
@@ -212,19 +217,26 @@ async def process_hof_messages_from_db(run: ServerWrapped, guild: discord.Guild,
             run.posts_not_read += 1
             continue
         if channel is None:
+            run.skipped[SKIPPED_NO_CHANNEL] += 1
             continue
         try:
             message = await channel.fetch_message(message_id)
         except (discord.NotFound, discord.Forbidden):
             # Deleted since, or out of the bot's reach: a later run would not read it either
+            run.skipped[SKIPPED_GONE] += 1
             continue
         except Exception:
             # Discord could not be reached or answered with an error, which a later run may not meet
             run.posts_not_read += 1
             continue
-        if message.author.bot or message.author.id not in users:
+        if message.author.bot:
+            run.skipped[SKIPPED_BOT] += 1
+            continue
+        if message.author.id not in users:
+            run.skipped[SKIPPED_LEFT_OUT] += 1
             continue
         if message.created_at.year != version.WRAPPED_YEAR:
+            run.skipped[SKIPPED_OTHER_YEAR] += 1
             continue
         user = users[message.author.id]
         user.credited_posts.append(message_id)
@@ -233,8 +245,29 @@ async def process_hof_messages_from_db(run: ServerWrapped, guild: discord.Guild,
         # than for the thread, which is often one conversation
         place = channel.parent_id if isinstance(channel, discord.Thread) and channel.parent_id else channel.id
         user.mostUsedChannels[place] = user.mostUsedChannels.get(place, 0) + 1
-    print(f"[{guild.id}] {len(users)} members with posts this year", flush=True)
+    print(f"[{guild.id}] {posts_read_line(run, len(messages))}", flush=True)
+    posters = sum(1 for user in users.values() if user.hallOfFameMessagePosts)
+    print(f"[{guild.id}] {posters} members with posts this year", flush=True)
     return users
+
+
+# Why a post featured that year is left out of Wrapped, as the log says it
+SKIPPED_NO_AUTHOR = "credited to nobody"
+SKIPPED_LEFT_OUT = "by members left out"
+SKIPPED_NO_CHANNEL = "in channels the bot cannot find"
+SKIPPED_GONE = "deleted or out of the bot's reach"
+SKIPPED_BOT = "by bots"
+SKIPPED_OTHER_YEAR = "written in another year"
+
+
+def posts_read_line(run: ServerWrapped, fetched: int) -> str:
+    """How many of the posts read were counted, and why the others were not, so an empty year can be explained"""
+    counted = fetched - sum(run.skipped.values()) - run.posts_not_read
+    line = f"{counted} of {fetched} posts counted"
+    reasons = [f"{count} {reason}" for reason, count in run.skipped.most_common()]
+    if run.posts_not_read:
+        reasons.append(f"{run.posts_not_read} not read from Discord")
+    return f"{line}, left out: {', '.join(reasons)}" if reasons else line
 
 
 async def create_embed(discord_user, data_for_user_wrapped, bot):
@@ -433,33 +466,58 @@ def get_user_rank(rankings: dict, user: User):
     return user_ranks
 
 
-def save_user_wrapped_to_db(guild_id, user, year, rankings: dict = None):
-    connection = psycopg2.connect(**environment.database_settings())
-    cursor = connection.cursor()
-    user_ranks = get_user_rank(rankings, user) if rankings is not None else {}
-    hof_wrapped_repo.insert_hof_wrapped(
-        connection,
-        guild_id=guild_id,
-        user_id=user.id,
-        year=year,
-        reaction_count=user.reactionCount,
-        hof_message_posts=user.hallOfFameMessagePosts,
-        most_used_channels=json.dumps(user.mostUsedChannels),
-        most_used_emojis=json.dumps({str(k): v for k, v in user.mostUsedEmojis.items()}),
-        most_reacted_post_message_id=(user.mostReactedPost["post"].id if user.mostReactedPost["post"] and hasattr(user.mostReactedPost["post"], 'id') else None),
-        most_reacted_post_channel_id=(user.mostReactedPost["post"].channel.id if user.mostReactedPost["post"] and hasattr(user.mostReactedPost["post"], 'channel') else None),
-        most_reacted_post_reaction_count=user.mostReactedPost["reaction_count"],
-        fan_of_users=json.dumps(user.fanOfUsers),
-        users_fans=json.dumps(user.usersFans),
-        user_ranks=json.dumps(user_ranks),
-        messages_sent=user.messagesSent
-    )
-    connection.commit()
-    cursor.close()
-    connection.close()
+@contextlib.contextmanager
+def transaction(connection):
+    """
+    Run the block as one transaction, committed at its end and rolled back if it fails. A server's connection
+    otherwise commits each statement on its own, so it holds no locks while Discord is read for its posts, which
+    would keep the bot from changing a table when it starts
+    """
+    autocommit = getattr(connection, "autocommit", False)
+    if autocommit:
+        connection.autocommit = False
+    try:
+        yield
+        connection.commit()
+    except BaseException:
+        connection.rollback()
+        raise
+    finally:
+        if autocommit:
+            connection.autocommit = True
 
 
-async def main(guild_id: int, bot: commands.Bot, connection) -> int:
+def save_server_wrapped(connection, guild_id, users, year, rankings: dict = None):
+    """
+    Save every member's Wrapped for a server, on the server's own connection and in one transaction, so a server is
+    saved whole or not at all and a member's card never compares them with a server saved halfway. Each row takes
+    the fan lists lock, which is held until the commit, so the rows are written without waiting on Discord
+    """
+    with transaction(connection):
+        for user in users:
+            user_ranks = get_user_rank(rankings, user) if rankings is not None else {}
+            post = user.mostReactedPost["post"]
+            hof_wrapped_repo.insert_hof_wrapped(
+                connection,
+                guild_id=guild_id,
+                user_id=user.id,
+                year=year,
+                reaction_count=user.reactionCount,
+                hof_message_posts=user.hallOfFameMessagePosts,
+                most_used_channels=json.dumps(user.mostUsedChannels),
+                most_used_emojis=json.dumps({str(k): v for k, v in user.mostUsedEmojis.items()}),
+                most_reacted_post_message_id=(post.id if post and hasattr(post, 'id') else None),
+                most_reacted_post_channel_id=(post.channel.id if post and hasattr(post, 'channel') else None),
+                most_reacted_post_reaction_count=user.mostReactedPost["reaction_count"],
+                fan_of_users=json.dumps(user.fanOfUsers),
+                users_fans=json.dumps(user.usersFans),
+                user_ranks=json.dumps(user_ranks),
+                messages_sent=user.messagesSent,
+                commit=False
+            )
+
+
+async def main(guild_id: int, bot: discord.Client, connection) -> int:
     """
     Make and save the server's Wrapped for WRAPPED_YEAR
     :return: The posts saved in the server's Wrapped, 0 when nothing was saved
@@ -522,8 +580,7 @@ async def main(guild_id: int, bot: commands.Bot, connection) -> int:
         if not opt_out_repo.is_opted_out(connection, user.id):
             user.messagesSent = await count_messages_sent(bot, guild_id, user.id, version.WRAPPED_YEAR)
         print_progress(run, "Members counted", index, len(posters), progress_every_members, started)
-    for user in users.values():
-        save_user_wrapped_to_db(guild.id, user, version.WRAPPED_YEAR, run.rankings)
+    save_server_wrapped(connection, guild.id, list(users.values()), version.WRAPPED_YEAR, run.rankings)
     forget_members_who_deleted_meanwhile(run, connection)
     # What was saved, after members who deleted their data or asked not to be featured meanwhile were left out,
     # so a server whose posters all left is not announced
@@ -585,10 +642,10 @@ def members_still_credited(run: ServerWrapped, connection) -> set:
 
 def forget_members_who_deleted_meanwhile(run: ServerWrapped, connection):
     """
-    Delete the Wrapped of members who deleted their data while the rows above were being saved, which
-    would otherwise give them their own row and their place in other members' fan lists back. Checked
-    once every row is saved: a deletion before this check is finished here, and one after it removes the
-    saved rows itself. Members who asked not to be featured were left out of users before saving.
+    Delete the Wrapped of members who deleted their data while Wrapped ran, which would otherwise give them
+    their own row and their place in other members' fan lists back. Checked once every row is saved: a
+    deletion before this check is finished here, and one after it removes the saved rows itself. Members
+    who asked not to be featured were left out of users before saving.
 
     Only this server's Wrapped for the year is touched: the deletion itself removed the member everywhere
     else, and a member missing here for another reason has data in other servers that must stay
@@ -596,16 +653,18 @@ def forget_members_who_deleted_meanwhile(run: ServerWrapped, connection):
     :param connection: The database connection
     """
     users, guild_id = run.users, run.guild_id
-    if not server_config_repo.check_if_guild_exists(connection, guild_id):
-        # The bot was removed while the rows were saved, after the server's data was deleted, so the rows
-        # saved since are this server's alone and go the same way
-        hof_wrapped_repo.delete_hof_wrapped_for_guild(connection, guild_id)
-        return
-    # A member with a post is found by their posts' author changing, and anyone by the record of their deletion
-    deleted = ((set(users) & run.authors) - members_still_credited(run, connection)) | (
-        set(users) & hof_wrapped_repo.find_deleted_for_year(connection, version.WRAPPED_YEAR))
-    for user_id in deleted:
-        hof_wrapped_repo.delete_hof_wrapped_for_user_in_guild(connection, user_id, guild_id, version.WRAPPED_YEAR)
+    with transaction(connection):
+        if not server_config_repo.check_if_guild_exists(connection, guild_id):
+            # The bot was removed while the rows were saved, after the server's data was deleted, so the rows
+            # saved since are this server's alone and go the same way
+            hof_wrapped_repo.delete_hof_wrapped_for_guild(connection, guild_id, commit=False)
+            return
+        # A member with a post is found by their posts' author changing, and anyone by the record of their deletion
+        deleted = ((set(users) & run.authors) - members_still_credited(run, connection)) | (
+            set(users) & hof_wrapped_repo.find_deleted_for_year(connection, version.WRAPPED_YEAR))
+        for user_id in deleted:
+            hof_wrapped_repo.delete_hof_wrapped_for_user_in_guild(connection, user_id, guild_id,
+                                                                  version.WRAPPED_YEAR, commit=False)
 
 def most_reacted_post(users) -> tuple[int, int, int] | None:
     """The server's post with the most reactions that year: its channel, message and reactions. None without one"""
@@ -838,12 +897,40 @@ def servers_at_once_for_run() -> int:
         return servers_at_once
 
 
+# How long one try to connect to the database may take, so a database that does not answer fails in seconds
+connect_timeout_seconds = 10
+# How long to wait before each new try when the database cannot be reached, in seconds. A database that drops out
+# for a few minutes is waited for, rather than failing every server made meanwhile
+database_waits = (15, 30, 60, 120, 240)
+
+
+async def connect_database():
+    """
+    A connection to the database, opened in a thread so the bot keeps answering Discord while it connects. One that
+    cannot be reached is tried again after each of database_waits, and its error is raised once they are used up.
+    Keepalives notice a connection that went away while Discord was read, rather than waiting on it for minutes
+    """
+    for wait in (*database_waits, None):
+        try:
+            return await asyncio.to_thread(
+                psycopg2.connect, **environment.database_settings(), connect_timeout=connect_timeout_seconds,
+                keepalives=1, keepalives_idle=30, keepalives_interval=10, keepalives_count=3)
+        except psycopg2.OperationalError as error:
+            if wait is None:
+                raise
+            reason = (str(error).strip().splitlines() or ["no reason given"])[0]
+            print(f"The database could not be reached, trying again in {wait} seconds: {reason}", flush=True)
+            await asyncio.sleep(wait)
+
+
 async def make_server_wrapped(guild, bot) -> None:
     """
     Make, save and announce one server's Wrapped, and mark it done. On a database connection of its own, since
-    several servers are made at once
+    several servers are made at once. It commits each statement on its own, apart from saving, so it holds no
+    locks while the server's posts are read from Discord, which can take an hour on a large server
     """
-    connection = psycopg2.connect(**environment.database_settings())
+    connection = await connect_database()
+    connection.autocommit = True
     try:
         if hof_wrapped_guild_status_repo.is_hof_wrapped_processed(connection, guild.id, version.WRAPPED_YEAR):
             print(f"Hall Of Fame Wrapped already processed for guild {guild.id}, skipping...")
@@ -902,7 +989,7 @@ async def run_wrapped(bot, requested_ids: list[str]) -> None:
         print(f'Logged in as {bot.user} (ID: {bot.user.id})')
         print('------')
 
-        connection = psycopg2.connect(**environment.database_settings())
+        connection = await connect_database()
         try:
             hof_wrapped_repo.create_hof_wrapped_table(connection)
             hof_wrapped_guild_status_repo.create_hof_wrapped_progress_table(connection)
@@ -925,12 +1012,14 @@ async def run_wrapped(bot, requested_ids: list[str]) -> None:
 
 
 if __name__ == "__main__":
-    from discord.ext import commands
-
-    intents = discord.Intents.default()
+    # Only what Wrapped reads: the servers and their channels, and the text of the posts it fetches. Without the
+    # message events, the run is not sent every message the bot can see, and as a plain client it leaves the
+    # commands members use to the bot itself
+    intents = discord.Intents.none()
+    intents.guilds = True
     intents.message_content = True
 
-    bot = commands.Bot(command_prefix="!", intents=intents)
+    bot = discord.Client(intents=intents)
 
     @bot.event
     async def on_ready():

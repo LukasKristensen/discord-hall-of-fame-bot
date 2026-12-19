@@ -1591,16 +1591,16 @@ class WrappedWithoutTheAuthorTests(unittest.IsolatedAsyncioTestCase):
                 unittest.mock.patch.object(hof_wrapped.server_config_repo, "check_if_guild_exists",
                                            lambda *_args: server_exists), \
                 unittest.mock.patch.object(hof_wrapped.hof_wrapped_repo, "delete_hof_wrapped_for_user_in_guild",
-                                           lambda _connection, user_id, guild_id, year: deleted.append((user_id, guild_id))), \
+                                           lambda _connection, user_id, guild_id, year, **_kwargs: deleted.append((user_id, guild_id))), \
                 unittest.mock.patch.object(hof_wrapped.hof_wrapped_repo, "delete_hof_wrapped_for_guild",
-                                           lambda _connection, guild_id: guilds_deleted.append(guild_id)), \
+                                           lambda _connection, guild_id, **_kwargs: guilds_deleted.append(guild_id)), \
                 unittest.mock.patch.object(hof_wrapped.hof_wrapped_repo, "delete_hof_wrapped_for_user",
                                            lambda *_args: self.fail("the cleanup reached other servers")):
             hof_wrapped.forget_members_who_deleted_meanwhile(run, FakeConnection())
         return deleted, guilds_deleted
 
     def test_a_member_who_deleted_while_rows_were_saved_is_deleted_again(self):
-        """Saving takes a while, so a deletion in the middle would otherwise be undone by the rows after it."""
+        """Reading a server's posts takes a while, so a deletion meanwhile would otherwise be undone by its rows."""
         deleted, _ = self.forget({77: self.wrapped_member(77), 88: self.wrapped_member(88)}, authors=[88])
 
         self.assertEqual([(77, 200)], deleted)
