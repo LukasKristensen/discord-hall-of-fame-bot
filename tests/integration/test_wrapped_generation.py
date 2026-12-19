@@ -738,19 +738,19 @@ class GlobalWrappedTotalsTests(DatabaseTestCase):
 
     def test_adds_up_each_members_numbers_across_servers(self):
         # The members with nothing are in both servers, so each is counted once
-        self.assertEqual([(0,) * 7] * 10 + [(4, 0, 0, 0, 0, 4, 8), (5, 7, 5, 5, 3, 3, 30)], self.totals())
-        self.assertEqual(dict(zip(hof_wrapped_repo.GLOBAL_FIELDS, (5, 7, 5, 5, 3, 3, 30))),
+        self.assertEqual([(0,) * 6] * 10 + [(4, 0, 0, 0, 4, 8), (5, 7, 5, 3, 3, 30)], self.totals())
+        self.assertEqual(dict(zip(hof_wrapped_repo.GLOBAL_FIELDS, (5, 7, 5, 3, 3, 30))),
                          hof_wrapped_repo.get_member_global_wrapped(self.connection, 1, version.WRAPPED_YEAR))
 
     def test_leaves_out_servers_not_counted_in_totals_across_servers(self):
         self.execute("UPDATE server_configs SET count_in_global_profiles = FALSE WHERE guild_id = %s", (SECOND,))
 
-        self.assertIn((3, 6, 5, 5, 1, 3, 30), self.totals())
+        self.assertIn((3, 6, 5, 1, 3, 30), self.totals())
 
     def test_counts_a_server_of_one(self):
         self.execute("DELETE FROM hof_wrapped WHERE guild_id = %s AND user_id <> 1", (SECOND,))
 
-        self.assertIn((5, 7, 5, 5, 3, 3, 30), self.totals())
+        self.assertIn((5, 7, 5, 3, 3, 30), self.totals())
 
     def test_leaves_out_opted_out_members_and_hidden_totals(self):
         opt_out_repo.set_opted_out(self.connection, 1, True)
@@ -798,8 +798,8 @@ class GlobalWrappedTotalsLoadTests(DatabaseTestCase):
 
         self.assertLess(took, self.SECONDS, f"everyone's totals took {took:.1f}s")
         self.assertEqual((self.SERVERS // 2 + 1) * self.MEMBERS, len(totals))
-        # Member 3 of servers 2 and 3: 3 posts, 6 received, 5 given, 6 emojis and 2 channels in each, added up
-        self.assertEqual(dict(zip(hof_wrapped_repo.GLOBAL_FIELDS, (6, 12, 10, 12, 4, 6, 200))),
+        # Member 3 of servers 2 and 3: 3 posts, 6 received, 5 given and 2 channels in each, added up
+        self.assertEqual(dict(zip(hof_wrapped_repo.GLOBAL_FIELDS, (6, 12, 10, 4, 6, 200))),
                          hof_wrapped_repo.get_member_global_wrapped(self.connection, 103, version.WRAPPED_YEAR))
 
 

@@ -754,6 +754,33 @@ class ServerReactionsReceivedTests(unittest.TestCase):
         self.assertEqual(0, hof_wrapped.reactions_received({"users_fans": None}))
 
 
+class ServerReactionsGivenTests(unittest.TestCase):
+    """
+    The reactions a member gave, counted like reactions received: one for each other member's post they reacted to,
+    from whose posts they reacted to, so a member's own posts and extra emojis on one post add nothing
+    """
+
+    def test_a_saved_row_and_a_member_being_made(self):
+        member = hof_wrapped.User(77)
+        member.fanOfUsers = {88: 2, 89: 1}
+        member.reactionCount = 9
+
+        self.assertEqual(3, hof_wrapped.reactions_given({"fan_of_users": json.dumps({"88": 2, "89": 1}),
+                                                         "reaction_count": 9}))
+        self.assertEqual(3, hof_wrapped.reactions_given(member))
+        self.assertEqual(0, hof_wrapped.reactions_given({"fan_of_users": None}))
+
+    def test_the_server_wrappeds_top_fans_by_reactions_given(self):
+        rows = [dict(server_wrapped_row(), user_id=77, reaction_count=50, fan_of_users=json.dumps({"88": 2})),
+                dict(server_wrapped_row(), user_id=88, reaction_count=1, fan_of_users=json.dumps({"77": 4, "89": 1})),
+                dict(server_wrapped_row(), user_id=89, reaction_count=8, fan_of_users="{}")]
+
+        embed = hof_wrapped.create_server_embed(wrapped_guild(), rows)
+
+        fans = next(field.value for field in embed.fields if field.name.startswith("👥 Top Fans"))
+        self.assertEqual("**<@88>**: 5 reactions\n**<@77>**: 2 reactions", fans)
+
+
 class ServerWrappedEmbedTests(unittest.TestCase):
     """The card posted on every board in December, and what /server_hof_wrapped answers with."""
 

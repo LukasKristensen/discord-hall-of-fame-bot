@@ -626,6 +626,17 @@ def reactions_received(user) -> int:
     return sum((fans or {}).values())
 
 
+def reactions_given(user) -> int:
+    """
+    The reactions a member gave to other members' posts, one for each post they reacted to, from the list of whose
+    posts they reacted to. It counts the same way as reactions received, and a saved Wrapped row stores it as JSON
+    """
+    fan_of = user.get('fan_of_users') if isinstance(user, dict) else user.fanOfUsers
+    if isinstance(fan_of, str):
+        fan_of = json.loads(fan_of or "{}")
+    return sum((fan_of or {}).values())
+
+
 def create_server_embed(guild, users, post=None):
     """
     The server's Wrapped, ending on its most reacted post: its words and its picture at the bottom, when the post
@@ -672,14 +683,10 @@ def create_server_embed(guild, users, post=None):
     )
 
     # Top fans (users who reacted the most)
-    top_fans = sorted(
-        user_list,
-        key=lambda u: u.get('reaction_count', 0) if isinstance(u, dict) else u.reactionCount,
-        reverse=True
-    )[:5]
+    top_fans = sorted(user_list, key=reactions_given, reverse=True)[:5]
     fans_list = "\n".join(
-        f"**<@{fan['user_id'] if isinstance(fan, dict) else fan.id}>**: {counted(fan.get('reaction_count', 0) if isinstance(fan, dict) else fan.reactionCount, 'reaction')}"
-        for fan in top_fans if (fan.get('reaction_count', 0) if isinstance(fan, dict) else fan.reactionCount) > 0
+        f"**<@{fan['user_id'] if isinstance(fan, dict) else fan.id}>**: {counted(reactions_given(fan), 'reaction')}"
+        for fan in top_fans if reactions_given(fan) > 0
     )
 
     embed = discord.Embed(

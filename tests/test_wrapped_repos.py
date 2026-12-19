@@ -151,9 +151,9 @@ class GlobalWrappedTotalsTests(unittest.TestCase):
     """Everyone's Wrapped numbers across servers, for a member's top percentages on Hall of Fame."""
 
     def test_returns_each_members_numbers_alone(self):
-        connection = FakeConnection(rows=[(1, 2, 3, 4, 5, 1, 100), (9, 0, 0, 0, 1, 0, 0)])
+        connection = FakeConnection(rows=[(1, 2, 3, 5, 1, 100), (9, 0, 0, 1, 0, 0)])
 
-        self.assertEqual([(1, 2, 3, 4, 5, 1, 100), (9, 0, 0, 0, 1, 0, 0)],
+        self.assertEqual([(1, 2, 3, 5, 1, 100), (9, 0, 0, 1, 0, 0)],
                          hof_wrapped_repo.get_global_wrapped_totals(connection, 2026))
         query = " ".join(connection.queries[0].split())
         self.assertTrue(query.endswith("GROUP BY counted.user_id"))
@@ -161,20 +161,20 @@ class GlobalWrappedTotalsTests(unittest.TestCase):
         self.assertEqual([{"year": 2026}], connection.parameters)
 
     def test_reads_one_member_by_field(self):
-        connection = FakeConnection(row=(7, 20, 3, 3, 2, 7, 700))
+        connection = FakeConnection(row=(7, 20, 3, 2, 7, 700))
 
-        self.assertEqual(dict(zip(hof_wrapped_repo.GLOBAL_FIELDS, (7, 20, 3, 3, 2, 7, 700))),
+        self.assertEqual(dict(zip(hof_wrapped_repo.GLOBAL_FIELDS, (7, 20, 3, 2, 7, 700))),
                          hof_wrapped_repo.get_member_global_wrapped(connection, 77, 2026))
         self.assertIn("AND hof_wrapped.user_id = %(user_id)s", connection.queries[0])
 
     def test_one_member_with_nothing_that_counts_is_all_zero(self):
-        connection = FakeConnection(row=(0, 0, 0, 0, 0, 0, None))
+        connection = FakeConnection(row=(0, 0, 0, 0, 0, None))
 
         self.assertEqual(dict.fromkeys(hof_wrapped_repo.GLOBAL_FIELDS, 0),
                          hof_wrapped_repo.get_member_global_wrapped(connection, 77, 2026))
 
     def test_counts_every_ranked_number_and_the_fame_rate(self):
-        self.assertEqual(["hallOfFameMessagePosts", "usersFans", "fanOfUsers", "mostUsedEmojis", "mostUsedChannels",
+        self.assertEqual(["hallOfFameMessagePosts", "usersFans", "fanOfUsers", "mostUsedChannels",
                           "famePosts", "messagesSent"], list(hof_wrapped_repo.GLOBAL_FIELDS))
 
     def test_leaves_out_who_and_what_should_not_count(self):

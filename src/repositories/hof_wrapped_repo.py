@@ -208,7 +208,6 @@ GLOBAL_FIELDS = {
     "hallOfFameMessagePosts": "hof_wrapped.hof_message_posts",
     "usersFans": f"(SELECT SUM(value::numeric) FROM jsonb_each_text({_json_object('users_fans')}))",
     "fanOfUsers": f"(SELECT SUM(value::numeric) FROM jsonb_each_text({_json_object('fan_of_users')}))",
-    "mostUsedEmojis": f"(SELECT SUM(value::numeric) FROM jsonb_each_text({_json_object('most_used_emojis')}))",
     "mostUsedChannels": f"(SELECT COUNT(*) FROM jsonb_object_keys({_json_object('most_used_channels')}))",
     "famePosts": "CASE WHEN hof_wrapped.messages_sent IS NOT NULL THEN hof_wrapped.hof_message_posts END",
     "messagesSent": "hof_wrapped.messages_sent",

@@ -100,8 +100,8 @@ class SummaryTests(unittest.TestCase):
         member = summary(users_fans=json.dumps({str(FAN_ID): 20, "91": 10, str(USER_ID): 7}),
                          fan_of_users=json.dumps({"90": 5, str(USER_ID): 7}))
 
-        self.assertEqual({"hallOfFameMessagePosts": 6, "usersFans": 30, "fanOfUsers": 5, "mostUsedEmojis": 12,
-                          "mostUsedChannels": 2}, member.rank_values)
+        self.assertEqual({"hallOfFameMessagePosts": 6, "usersFans": 30, "fanOfUsers": 5, "mostUsedChannels": 2},
+                         member.rank_values)
 
     def test_no_rank_line_for_any_number_the_member_has_none_of(self):
         """Ranked last in all five, with none of any of them"""
@@ -179,7 +179,7 @@ class TitleTests(unittest.TestCase):
         self.assertEqual("The Regular", self.title(hof_message_posts=30, messages_sent=None))
 
     def test_giving_more_than_getting_is_the_hype_crew(self):
-        self.assertEqual("The Hype Crew", self.title(messages_sent=None, reaction_count=100))
+        self.assertEqual("The Hype Crew", self.title(messages_sent=None, fan_of_users=json.dumps({"90": 100})))
 
     def test_many_channels_is_an_explorer(self):
         channels = json.dumps({str(channel): 1 for channel in range(5)})
@@ -249,7 +249,7 @@ class WalkCardTests(unittest.TestCase):
         self.assertIn(f"# {wrapped_card.STAR} Mia", text)
         self.assertNotIn("star laid", text)
         self.assertIn(messages.WRAPPED_WALK_FANS, text)
-        self.assertIn("`6` posts featured  `30` reactions received  `12` reactions given", text)
+        self.assertIn("`6` posts featured  `30` reactions received  `5` reactions given", text)
         self.assertNotIn(messages.WRAPPED_WALK_LIGHTS, text)
 
     def test_an_unranked_member_has_no_star_number(self):
@@ -287,7 +287,7 @@ class WalkCardTests(unittest.TestCase):
         text = texts(self.card(walk()))
 
         self.assertIn(messages.WRAPPED_NUMBERS_HEADING + "\n"
-                      "`6` posts featured  `30` reactions received  `12` reactions given\n"
+                      "`6` posts featured  `30` reactions received  `5` reactions given\n"
                       "`6.0%` of the server's featured posts  `47 min` typical time to get featured  "
                       "`▲ 5` ranks since last year\n"
                       "-# 2 more posts than 2025 · up 5 ranks since 2025", text)
@@ -483,12 +483,12 @@ class NumberChipTests(unittest.TestCase):
         return wrapped_card.number_notes(summary(**overrides), walk_value)
 
     def test_every_chip_with_a_full_walk(self):
-        self.assertEqual({"posts featured": "6", "reactions received": "30", "reactions given": "12",
+        self.assertEqual({"posts featured": "6", "reactions received": "30", "reactions given": "5",
                           "of the server's featured posts": "6.0%", "typical time to get featured": "47 min",
                           "ranks since last year": "▲ 5"}, self.chips(walk()))
 
     def test_only_the_wrapped_without_a_walk(self):
-        self.assertEqual({"posts featured": "6", "reactions received": "30", "reactions given": "12"}, self.chips())
+        self.assertEqual({"posts featured": "6", "reactions received": "30", "reactions given": "5"}, self.chips())
 
     def test_a_rank_lost_since_last_year(self):
         ranks = json.dumps({"hallOfFameMessagePosts": 4})
@@ -738,12 +738,12 @@ class FamePlaceTests(unittest.TestCase):
 
 
 GLOBAL_ROWS = [
-    # posts, received, given, emojis, channels, posts with counted messages, messages
-    (1, 10, 0, 0, 1, 1, 100),
-    (1, 30, 4, 4, 1, 1, 10),
-    (2, 20, 8, 8, 2, 0, 0),
-    (5, 0, 2, 2, 3, 5, 500),
-    (9, 50, 1, 1, 2, 9, 3),
+    # posts, received, given, channels, posts with counted messages, messages
+    (1, 10, 0, 1, 1, 100),
+    (1, 30, 4, 1, 1, 10),
+    (2, 20, 8, 2, 0, 0),
+    (5, 0, 2, 3, 5, 500),
+    (9, 50, 1, 2, 9, 3),
 ]
 
 
@@ -769,28 +769,28 @@ class GlobalPlacesTests(unittest.TestCase):
     def test_every_number_placed_among_members_with_some_of_it(self):
         """5 posts, 20 received, 2 given, 3 channels, 1 in 10; 9 posts in 3 messages has no rate to rank"""
         self.assertEqual({"hallOfFameMessagePosts": (2, 5), "usersFans": (3, 4), "fanOfUsers": (3, 4),
-                          "mostUsedEmojis": (3, 4), "mostUsedChannels": (1, 5), "fameRate": (1, 3)},
-                         self.places((5, 20, 2, 2, 3, 5, 50)))
+                          "mostUsedChannels": (1, 5), "fameRate": (1, 3)},
+                         self.places((5, 20, 2, 3, 5, 50)))
 
     def test_members_level_share_the_better_place(self):
-        self.assertEqual((4, 5), self.places((1, 10, 0, 0, 1, 1, 100))["hallOfFameMessagePosts"])
+        self.assertEqual((4, 5), self.places((1, 10, 0, 1, 1, 100))["hallOfFameMessagePosts"])
 
     def test_nothing_for_a_number_the_member_has_none_of(self):
-        places = self.places((1, 10, 0, 0, 1, 0, 0))
+        places = self.places((1, 10, 0, 1, 0, 0))
 
         self.assertNotIn("fanOfUsers", places)
         self.assertNotIn("fameRate", places)
 
     def test_none_for_a_member_who_hid_their_totals_or_has_nothing_that_counts(self):
-        self.assertEqual({}, self.places((5, 1, 1, 1, 1, 5, 50), hidden=True))
-        self.assertEqual({}, self.places((0,) * 7))
+        self.assertEqual({}, self.places((5, 1, 1, 1, 5, 50), hidden=True))
+        self.assertEqual({}, self.places((0,) * 6))
         self.assertEqual(0, self.reads, "everyone's totals are not read for them")
 
     def test_a_member_newer_than_the_kept_totals_still_has_a_place(self):
-        self.assertEqual((1, 5), self.places((12, 0, 0, 0, 0, 0, 0))["hallOfFameMessagePosts"])
+        self.assertEqual((1, 5), self.places((12, 0, 0, 0, 0, 0))["hallOfFameMessagePosts"])
 
     def test_everyones_totals_are_read_once_an_hour(self):
-        own = (5, 1, 1, 1, 1, 5, 50)
+        own = (5, 1, 1, 1, 5, 50)
         self.places(own, now=100.0)
         self.places(own, now=100.0 + wrapped_card.GLOBAL_TOTALS_SECONDS - 1)
         self.assertEqual(1, self.reads)
@@ -799,7 +799,7 @@ class GlobalPlacesTests(unittest.TestCase):
         self.assertEqual(2, self.reads)
 
     def test_forgetting_the_totals_reads_them_again(self):
-        own = (5, 1, 1, 1, 1, 5, 50)
+        own = (5, 1, 1, 1, 5, 50)
         self.places(own)
         wrapped_card.forget_global_totals()
         self.places(own)
@@ -808,7 +808,7 @@ class GlobalPlacesTests(unittest.TestCase):
 
     def test_totals_read_while_they_were_forgotten_are_not_kept(self):
         """A member opted out while everyone's totals were being read, so what was read may still count them"""
-        own = (5, 1, 1, 1, 1, 5, 50)
+        own = (5, 1, 1, 1, 5, 50)
         rows = ForgetWhileReading(GLOBAL_ROWS)
         self.places(own, rows=rows)
         self.places(own, rows=rows)
@@ -816,14 +816,14 @@ class GlobalPlacesTests(unittest.TestCase):
         self.assertEqual(2, self.reads)
 
     def test_each_year_has_its_own_totals(self):
-        own = (5, 1, 1, 1, 1, 5, 50)
+        own = (5, 1, 1, 1, 5, 50)
         self.places(own)
         self.places(own, year=YEAR - 1)
 
         self.assertEqual(2, self.reads)
 
     def test_hiding_totals_counts_at_once_though_everyones_are_kept(self):
-        own = (5, 1, 1, 1, 1, 5, 50)
+        own = (5, 1, 1, 1, 5, 50)
         self.assertTrue(self.places(own))
 
         self.assertEqual({}, self.places(own, hidden=True))
@@ -831,7 +831,7 @@ class GlobalPlacesTests(unittest.TestCase):
 
     def test_the_only_member_counted_gets_no_worldwide_percentage(self):
         """Their totals are newer than the kept ones, which are empty, so they are 1 of 1: top of nothing"""
-        places = self.places((5, 1, 0, 0, 1, 5, 50), rows=[])
+        places = self.places((5, 1, 0, 1, 5, 50), rows=[])
 
         self.assertEqual((1, 1), places["hallOfFameMessagePosts"])
         self.assertIsNone(wrapped_card.top_percent(*places["hallOfFameMessagePosts"]))

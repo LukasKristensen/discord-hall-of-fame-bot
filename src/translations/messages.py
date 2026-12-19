@@ -477,8 +477,7 @@ WRAPPED_WALK_BEST = "### Brightest moment\n**{reactions}**"
 WRAPPED_WALK_BEST_SPEED = "on the board in {time}"
 # The ranks Wrapped keeps, by their key in user_ranks, in the order the card lists them
 WRAPPED_RANK_LABELS = {"hallOfFameMessagePosts": "posts", "usersFans": "received",
-                       "fanOfUsers": "given", "mostUsedEmojis": "emojis",
-                       "mostUsedChannels": "channels"}
+                       "fanOfUsers": "given", "mostUsedChannels": "channels"}
 WRAPPED_SQUARES_TITLE = "### {member}'s {year}, one square per day"
 WRAPPED_SQUARES_LEGEND = "-# · none   ▒ one   ▓ two   █ three or more posts featured that day"
 WRAPPED_SQUARES_STREAK = "**Longest run** · {days} in a row"

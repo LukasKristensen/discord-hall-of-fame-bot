@@ -155,7 +155,7 @@ def build_summary(row: dict, totals: dict) -> Summary:
         guild_id=row["guild_id"], user_id=row["user_id"], year=row["year"],
         posts=row.get("hof_message_posts") or 0,
         reactions_received=received,
-        reactions_given=row.get("reaction_count") or 0,
+        reactions_given=sum(fan_of.values()),
         messages_sent=row.get("messages_sent"),
         rank=ranks.get("hallOfFameMessagePosts"),
         members=totals["members"],
@@ -173,7 +173,7 @@ def build_summary(row: dict, totals: dict) -> Summary:
         co_star=(int(co_star), fans[co_star], fan_of[co_star]) if co_star is not None else None,
         rank_values={"hallOfFameMessagePosts": row.get("hof_message_posts") or 0,
                      "usersFans": received, "fanOfUsers": sum(fan_of.values()),
-                     "mostUsedEmojis": sum(emojis.values()), "mostUsedChannels": len(channels)},
+                     "mostUsedChannels": len(channels)},
     )
 
 

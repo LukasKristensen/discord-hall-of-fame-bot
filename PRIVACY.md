@@ -1,6 +1,6 @@
 # Privacy Policy for Hall of Fame
 
-Effective date: 13 December 2026
+Effective date: 19 December 2026
 
 Hall of Fame is a Discord bot operated by Lukas Kristensen, Denmark, who is responsible for the data
 described here. Contact: githublukas@gmail.com, or the
@@ -27,7 +27,7 @@ described here. Contact: githublukas@gmail.com, or the
   with the button on `/my_data`, your user ID is stored with the date you hid them. Server admins can leave
   their server out of everyone's totals in `/config`.
   Your Wrapped also shows where each of your Wrapped numbers that year (posts, reactions received and
-  given, emojis, channels and the share of your messages featured) places you among every member counted
+  given, channels and the share of your messages featured) places you among every member counted
   in these totals, as a top percentage. Hidden totals are left out of it, and nobody's numbers are shown
   to anyone else.
 - **Hall of Fame Wrapped:** yearly statistics for each member with a message on the server's board or a
