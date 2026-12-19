@@ -70,7 +70,6 @@ def most_reacted_emoji(reactions: list[discord.Reaction], guild_id, connection, 
     :param guild_id:
     :param connection:
     :param config: The reaction related server configuration, fetched when not supplied
-    :param reactors: The users of each reaction by emoji, when already read from Discord
     :return:
     """
     config = config if config is not None else server_config_repo.get_reaction_config(connection, guild_id)

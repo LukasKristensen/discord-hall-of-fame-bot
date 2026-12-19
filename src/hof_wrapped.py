@@ -862,6 +862,44 @@ async def make_wrapped_for_servers(guilds, bot, at_once: int) -> None:
     await asyncio.gather(*(make(guild) for guild in guilds))
 
 
+async def run_wrapped(bot, requested_ids: list[str]) -> None:
+    """
+    Make this year's Wrapped for the bot's servers, or those requested, once the bot has logged in. Discord can
+    report the bot ready again after a reconnect, which starts nothing a second time. The bot is closed however
+    the run ends, a failure to prepare the database included, so the process ends rather than staying logged in
+    with nothing to do, and running it again starts over
+    :param bot: The logged in bot
+    :param requested_ids: Server IDs given as arguments, none for every server
+    """
+    if getattr(bot, "wrapped_started", False):
+        return
+    bot.wrapped_started = True
+    try:
+        print(f'Logged in as {bot.user} (ID: {bot.user.id})')
+        print('------')
+
+        connection = psycopg2.connect(**environment.database_settings())
+        try:
+            hof_wrapped_repo.create_hof_wrapped_table(connection)
+            hof_wrapped_guild_status_repo.create_hof_wrapped_progress_table(connection)
+
+            selected_guilds = guilds_to_process(bot.guilds, requested_ids)
+            at_once = servers_at_once_for_run()
+            print(f"Making Wrapped {version.WRAPPED_YEAR} for {len(selected_guilds)} of {len(bot.guilds)} "
+                  f"servers, {at_once} at once")
+
+            for guild in selected_guilds:
+                message_count = hall_of_fame_message_repo.count_messages_for_guild(connection, guild.id)
+                hof_wrapped_guild_status_repo.create_progress_entry(connection, guild.id, version.WRAPPED_YEAR,
+                                                                    message_count)
+        finally:
+            connection.close()
+
+        await make_wrapped_for_servers(selected_guilds, bot, at_once)
+    finally:
+        await bot.close()
+
+
 if __name__ == "__main__":
     from discord.ext import commands
 
@@ -872,30 +910,8 @@ if __name__ == "__main__":
 
     @bot.event
     async def on_ready():
-        # Discord can call this again after a reconnect, which would start every server a second time
-        if getattr(bot, "wrapped_started", False):
-            return
-        bot.wrapped_started = True
-        print(f'Logged in as {bot.user} (ID: {bot.user.id})')
-        print('------')
-
-        connection = psycopg2.connect(**environment.database_settings())
-        hof_wrapped_repo.create_hof_wrapped_table(connection)
-        hof_wrapped_guild_status_repo.create_hof_wrapped_progress_table(connection)
-
         # python hof_wrapped.py <server id> <server id> ... makes Wrapped for those servers only
-        selected_guilds = guilds_to_process(bot.guilds, sys.argv[1:])
-        at_once = servers_at_once_for_run()
-        print(f"Making Wrapped {version.WRAPPED_YEAR} for {len(selected_guilds)} of {len(bot.guilds)} servers, "
-              f"{at_once} at once")
-
-        for guild in selected_guilds:
-            message_count = hall_of_fame_message_repo.count_messages_for_guild(connection, guild.id)
-            hof_wrapped_guild_status_repo.create_progress_entry(connection, guild.id, version.WRAPPED_YEAR, message_count)
-        connection.close()
-
-        await make_wrapped_for_servers(selected_guilds, bot, at_once)
-        await bot.close()
+        await run_wrapped(bot, sys.argv[1:])
 
     print("Logging in the bot...")
     # Decided the same way as for the bot, where an unset flag means production

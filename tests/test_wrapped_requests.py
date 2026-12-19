@@ -172,5 +172,68 @@ class ServersAtOnceTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(expected, hof_wrapped.servers_at_once_for_run())
 
 
+class RunStartTests(unittest.IsolatedAsyncioTestCase):
+    """The run starts once, and closes the bot however it ends"""
+
+    def bot(self):
+        closed = []
+
+        async def close():
+            closed.append(True)
+
+        bot = types.SimpleNamespace(user=types.SimpleNamespace(id=1), guilds=[], close=close)
+        return bot, closed
+
+    async def start(self, bot, connect, make=None):
+        made = []
+
+        async def make_all(guilds, _bot, _at_once):
+            made.append(list(guilds))
+            if make:
+                make()
+
+        with mock.patch.object(hof_wrapped.psycopg2, "connect", connect), \
+                mock.patch.object(hof_wrapped.environment, "database_settings", lambda: {}), \
+                mock.patch.object(hof_wrapped.hof_wrapped_repo, "create_hof_wrapped_table", lambda _c: None), \
+                mock.patch.object(hof_wrapped.hof_wrapped_guild_status_repo, "create_hof_wrapped_progress_table",
+                                  lambda _c: None), \
+                mock.patch.object(hof_wrapped, "make_wrapped_for_servers", make_all), \
+                mock.patch("builtins.print"):
+            await hof_wrapped.run_wrapped(bot, [])
+        return made
+
+    async def test_a_database_that_cannot_be_reached_ends_the_run(self):
+        """Left logged in, the run would sit with nothing to do, and the guard would stop a later start"""
+        bot, closed = self.bot()
+
+        def unreachable(**_settings):
+            raise hof_wrapped.psycopg2.OperationalError("could not connect")
+
+        with self.assertRaises(hof_wrapped.psycopg2.OperationalError):
+            await self.start(bot, unreachable)
+
+        self.assertEqual([True], closed)
+
+    async def test_the_bot_is_closed_when_the_run_is_done(self):
+        bot, closed = self.bot()
+        connection = mock.Mock()
+
+        made = await self.start(bot, lambda **_settings: connection)
+
+        self.assertEqual([[]], made)
+        self.assertEqual([True], closed)
+        connection.close.assert_called_once()
+
+    async def test_ready_again_after_a_reconnect_starts_nothing(self):
+        bot, closed = self.bot()
+        connection = mock.Mock()
+
+        await self.start(bot, lambda **_settings: connection)
+        made = await self.start(bot, lambda **_settings: connection)
+
+        self.assertEqual([], made)
+        self.assertEqual([True], closed)
+
+
 if __name__ == "__main__":
     unittest.main()
