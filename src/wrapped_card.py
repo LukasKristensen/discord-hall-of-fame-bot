@@ -22,6 +22,7 @@ import calendar
 import datetime
 import json
 import math
+import re
 import statistics
 import threading
 import time
@@ -426,28 +427,50 @@ def best_post_link(summary: Summary) -> str | None:
     return post_link(summary.guild_id, summary.best_post_channel_id, summary.best_post_message_id)
 
 
-def best_post_media(message) -> discord.MediaGalleryItem | None:
+# A link written inside a spoiler, ||like this||, whose preview Discord hides behind the spoiler too
+SPOILERED_LINK = re.compile(r"\|\|[^|]*https?://[^|]*\|\|")
+
+
+def best_post_shown(message) -> tuple[discord.MediaGalleryItem, bool] | None:
     """
-    The first picture or video of the best post, to show with it. Left out when Discord flagged it, when it
-    comes from an age-restricted channel, since the card can be posted in any channel, or when there is none
+    The first picture or video of the best post, and whether it is a video. Taken as a board post takes it: from
+    the attachments, then the stickers, then the link previews, such as a GIF, a picture or a link straight to a
+    video file. Left out when Discord flagged it, when it comes from an age-restricted channel, since the card can
+    be posted in any channel, or when there is none
     """
     if message is None or board_post.content_scan_flags(message):
         return None
     if setup_check.is_age_restricted(getattr(message, "channel", None)):
         return None
-    items = board_post.media_items(getattr(message, "attachments", None) or [])
-    return items[0] if items else None
+    for attachment in getattr(message, "attachments", None) or []:
+        if board_post.is_media_attachment(attachment):
+            return (discord.MediaGalleryItem(board_post.ascii_url(attachment.url),
+                                             spoiler=board_post.attachment_is_spoiler(attachment)),
+                    board_post.is_video_attachment(attachment))
+    for sticker in getattr(message, "stickers", None) or []:
+        # Animated Lottie stickers are JSON, which a gallery cannot show
+        if getattr(sticker, "format", None) != discord.StickerFormatType.lottie:
+            return discord.MediaGalleryItem(board_post.ascii_url(sticker.url)), False
+    links, _kinds = board_post.preview_media(message)
+    if links:
+        spoiler = bool(SPOILERED_LINK.search(getattr(message, "content", None) or ""))
+        return (discord.MediaGalleryItem(board_post.ascii_url(links[0]), spoiler=spoiler),
+                board_post.has_extension(links[0], board_post.VIDEO_EXTENSIONS))
+    return None
+
+
+def best_post_media(message) -> discord.MediaGalleryItem | None:
+    """The first picture or video of the best post, as best_post_shown finds it, to show with it"""
+    shown = best_post_shown(message)
+    return shown[0] if shown else None
 
 
 def best_post_image(message) -> discord.MediaGalleryItem | None:
-    """The best post's picture. None for a video, and wherever best_post_media leaves the media out"""
-    item = best_post_media(message)
-    if item is None:
+    """The best post's picture. None for a video, and wherever best_post_shown leaves the media out"""
+    shown = best_post_shown(message)
+    if shown is None or shown[1]:
         return None
-    first = next(attachment for attachment in message.attachments if board_post.is_media_attachment(attachment))
-    if board_post.is_video_attachment(first):
-        return None
-    return item
+    return shown[0]
 
 
 def best_post_picture(message) -> discord.ui.Thumbnail | None:
@@ -464,9 +487,13 @@ def best_post_picture(message) -> discord.ui.Thumbnail | None:
 def best_post_quote(message) -> str:
     """
     The best post's words, cut short, read from Discord when the card is made and never stored. Left out
-    from an age-restricted channel, as its picture is
+    from an age-restricted channel, as its picture is, and for a message that is only a previewed link
     """
     if message is None or setup_check.is_age_restricted(getattr(message, "channel", None)):
+        return ""
+    # A message that is only a link to a GIF, a picture or a video shows that in place of the link, as Discord
+    # and the board do, so the link is not quoted above it
+    if board_post.message_media(message)[2]:
         return ""
     return board_post.truncate_content(getattr(message, "content", None) or "", BEST_POST_QUOTE_LIMIT)
 
