@@ -1276,7 +1276,10 @@ class CountedTests(unittest.TestCase):
 
 
 class OwnReactionTests(unittest.IsolatedAsyncioTestCase):
-    """Wrapped named a member their own biggest fan when they reacted to their own posts."""
+    """
+    A member's reactions to their own posts are kept, so the server's setting for the author's own reaction can decide
+    whether they count, and the card never names a member as their own fan or favourite
+    """
 
     async def test_a_member_is_not_their_own_fan(self):
         import types
@@ -1303,9 +1306,22 @@ class OwnReactionTests(unittest.IsolatedAsyncioTestCase):
         with mock.patch.dict(hof_wrapped.users, {author: hof_wrapped.User(author), friend: hof_wrapped.User(friend)},
                              clear=True), mock.patch.object(hof_wrapped.message_reactions, "reaction_count", count):
             await hof_wrapped.process_message_reactions(message, None)
-            self.assertEqual({friend: 1}, hof_wrapped.users[author].usersFans)
-            self.assertEqual({}, hof_wrapped.users[author].fanOfUsers)
+            self.assertEqual({author: 1, friend: 1}, hof_wrapped.users[author].usersFans)
+            self.assertEqual({author: 1}, hof_wrapped.users[author].fanOfUsers)
             self.assertEqual({author: 1}, hof_wrapped.users[friend].fanOfUsers)
+
+    def test_the_card_never_names_the_member_and_counts_own_reactions_as_the_server_does(self):
+        row = dict(users_fans=json.dumps({str(USER_ID): 7, str(FAN_ID): 20, "91": 10}),
+                   fan_of_users=json.dumps({str(USER_ID): 7, "90": 5}))
+
+        for counts_own, received, given in ((False, 30, 5), (True, 37, 12)):
+            with self.subTest(counts_own=counts_own):
+                member = wrapped_card.build_summary(wrapped_row(**row), dict(TOTALS, counts_own_reactions=counts_own))
+
+                self.assertNotIn(USER_ID, [fan for fan, _count in member.top_fans])
+                self.assertNotIn(USER_ID, [favourite for favourite, _count in member.fans_of])
+                self.assertEqual((received, given), (member.reactions_received, member.reactions_given))
+                self.assertEqual((received, given), (member.rank_values["usersFans"], member.rank_values["fanOfUsers"]))
 
 
 class ReactorsTests(unittest.IsolatedAsyncioTestCase):

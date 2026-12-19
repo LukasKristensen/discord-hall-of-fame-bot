@@ -122,10 +122,8 @@ async def process_message_reactions(message: discord.Message, connection):
                 user_reactor.mostUsedEmojis[reaction.emoji] += 1
 
     for user_id in users_reacted:
-        # A member reacting to their own post is not their own fan, or Wrapped names them their biggest fan
-        if user_id == user_author.id:
-            continue
-
+        # A member's reactions to their own posts are kept too: the server's setting for the author's own reaction
+        # decides whether they count, and the card never names a member as their own fan
         # Feature: User's fans, one for each of the author's posts they reacted to
         user_author.usersFans[user_id] = user_author.usersFans.get(user_id, 0) + 1
 
@@ -361,7 +359,7 @@ def missing_wrapped_text(server_has_wrapped: bool, opted_out: bool = False, now:
     return template.format(year=version.WRAPPED_YEAR, next_year=next_wrapped_year(now))
 
 
-def rank_stats(users: dict):
+def rank_stats(users: dict, counts_own_reactions: bool = False):
     rankings = {
         "hallOfFameMessagePosts": [],
         "mostUsedChannels": [],
@@ -373,8 +371,8 @@ def rank_stats(users: dict):
         rankings["hallOfFameMessagePosts"].append((user.id, user.hallOfFameMessagePosts))
         rankings["mostUsedChannels"].append((user.id, len(user.mostUsedChannels)))
         rankings["mostUsedEmojis"].append((user.id, sum(user.mostUsedEmojis.values())))
-        rankings["fanOfUsers"].append((user.id, sum(user.fanOfUsers.values())))
-        rankings["usersFans"].append((user.id, sum(user.usersFans.values())))
+        rankings["fanOfUsers"].append((user.id, reactions_given(user, counts_own_reactions)))
+        rankings["usersFans"].append((user.id, reactions_received(user, counts_own_reactions)))
     for key in rankings.keys():
         rankings[key].sort(key=lambda x: x[1], reverse=True)
     return rankings
@@ -489,7 +487,7 @@ async def main(guild_id: int, bot: commands.Bot, get_reaction_threshold: int, co
         print(f"No posts were featured in {version.WRAPPED_YEAR}, so no Wrapped was saved")
         return 0
 
-    rankings = rank_stats(users)
+    rankings = rank_stats(users, counts_own_reactions(connection, guild_id))
 
     # A fame rate needs a post that year. Every member ever featured in the server is read in, and with
     # thousands of members across the servers, searching for those without one would only spend Discord's
@@ -615,39 +613,50 @@ def most_reacted_post_text(post, jump_url: str, count: int) -> str:
     return "\n".join(f"> {line}" for line in quote.splitlines()) + f"\n{link}"
 
 
-def reactions_received(user) -> int:
+def counts_own_reactions(connection, guild_id) -> bool:
+    """Whether a server counts the author's own reaction toward its threshold, as it does unless turned off"""
+    return server_config_repo.get_parameter_value(
+        connection, guild_id, "include_author_in_reaction_calculation") is not False
+
+
+def _reaction_total(user, column: str, attribute: str, counts_own: bool) -> int:
+    """One of a member's reaction totals from their list of other members, stored as JSON in a saved row"""
+    counts = user.get(column) if isinstance(user, dict) else getattr(user, attribute)
+    if isinstance(counts, str):
+        counts = json.loads(counts or "{}")
+    own_id = user.get('user_id') if isinstance(user, dict) else user.id
+    return wrapped_card.reaction_total(counts or {}, own_id, counts_own)
+
+
+def reactions_received(user, counts_own: bool = False) -> int:
     """
     The reactions a member's posts received, one for each member who reacted to each post, from their fan list.
-    A saved Wrapped row stores it as JSON
+    Their own reactions count where the server counts the author's own reaction
     """
-    fans = user.get('users_fans') if isinstance(user, dict) else user.usersFans
-    if isinstance(fans, str):
-        fans = json.loads(fans or "{}")
-    return sum((fans or {}).values())
+    return _reaction_total(user, 'users_fans', 'usersFans', counts_own)
 
 
-def reactions_given(user) -> int:
+def reactions_given(user, counts_own: bool = False) -> int:
     """
-    The reactions a member gave to other members' posts, one for each post they reacted to, from the list of whose
-    posts they reacted to. It counts the same way as reactions received, and a saved Wrapped row stores it as JSON
+    The reactions a member gave, one for each post they reacted to, from the list of whose posts they reacted to,
+    counted the same way as reactions received
     """
-    fan_of = user.get('fan_of_users') if isinstance(user, dict) else user.fanOfUsers
-    if isinstance(fan_of, str):
-        fan_of = json.loads(fan_of or "{}")
-    return sum((fan_of or {}).values())
+    return _reaction_total(user, 'fan_of_users', 'fanOfUsers', counts_own)
 
 
-def create_server_embed(guild, users, post=None):
+def create_server_embed(guild, users, post=None, counts_own: bool = False):
     """
     The server's Wrapped, ending on its most reacted post: its words and its picture at the bottom, when the post
     was read from Discord
     :param post: The most reacted post's message, from fetch_most_reacted_post, None to show only its link
+    :param counts_own: Whether the server counts the author's own reaction toward its threshold, from
+                       counts_own_reactions, which decides whether members' reactions to their own posts count
     """
     user_list = list(users)
 
     # Aggregate totals
     total_posts = sum(user.get('hof_message_posts', 0) if isinstance(user, dict) else user.hallOfFameMessagePosts for user in user_list)
-    total_reactions = sum(reactions_received(user) for user in user_list)
+    total_reactions = sum(reactions_received(user, counts_own) for user in user_list)
 
     # Aggregate most used channels
     channel_counts = {}
@@ -683,10 +692,11 @@ def create_server_embed(guild, users, post=None):
     )
 
     # Top fans (users who reacted the most)
-    top_fans = sorted(user_list, key=reactions_given, reverse=True)[:5]
+    top_fans = sorted(user_list, key=lambda fan: reactions_given(fan, counts_own), reverse=True)[:5]
     fans_list = "\n".join(
-        f"**<@{fan['user_id'] if isinstance(fan, dict) else fan.id}>**: {counted(reactions_given(fan), 'reaction')}"
-        for fan in top_fans if reactions_given(fan) > 0
+        f"**<@{fan['user_id'] if isinstance(fan, dict) else fan.id}>**: "
+        f"{counted(reactions_given(fan, counts_own), 'reaction')}"
+        for fan in top_fans if reactions_given(fan, counts_own) > 0
     )
 
     embed = discord.Embed(
@@ -754,7 +764,7 @@ async def post_server_wrapped_embed(guild, connection):
 
     hof_wrapped_data = hof_wrapped_repo.get_all_hof_wrapped_for_guild(connection, guild.id, version.WRAPPED_YEAR)
     post = await fetch_most_reacted_post(guild, hof_wrapped_data)
-    embed = create_server_embed(guild, hof_wrapped_data, post)
+    embed = create_server_embed(guild, hof_wrapped_data, post, counts_own_reactions(connection, guild.id))
 
     # hall of fame channel
     hall_of_fame_channel_id = server_config_repo.get_parameter_value(connection, guild.id, "hall_of_fame_channel_id")

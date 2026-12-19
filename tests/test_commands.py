@@ -754,6 +754,16 @@ class ServerReactionsReceivedTests(unittest.TestCase):
         self.assertEqual(3, hof_wrapped.reactions_received(member))
         self.assertEqual(0, hof_wrapped.reactions_received({"users_fans": None}))
 
+    def test_reactions_to_own_posts_count_where_the_server_counts_the_authors_own_reaction(self):
+        member = hof_wrapped.User(77)
+        member.usersFans = {77: 5, 88: 2}
+        row = {"user_id": 77, "users_fans": json.dumps({"77": 5, "88": 2})}
+
+        self.assertEqual(2, hof_wrapped.reactions_received(row))
+        self.assertEqual(2, hof_wrapped.reactions_received(member))
+        self.assertEqual(7, hof_wrapped.reactions_received(row, counts_own=True))
+        self.assertEqual(7, hof_wrapped.reactions_received(member, counts_own=True))
+
 
 class ServerReactionsGivenTests(unittest.TestCase):
     """
@@ -770,6 +780,41 @@ class ServerReactionsGivenTests(unittest.TestCase):
                                                          "reaction_count": 9}))
         self.assertEqual(3, hof_wrapped.reactions_given(member))
         self.assertEqual(0, hof_wrapped.reactions_given({"fan_of_users": None}))
+
+    def test_reactions_to_own_posts_count_where_the_server_counts_the_authors_own_reaction(self):
+        member = hof_wrapped.User(77)
+        member.fanOfUsers = {77: 5, 88: 2}
+        row = {"user_id": 77, "fan_of_users": json.dumps({"77": 5, "88": 2})}
+
+        self.assertEqual(2, hof_wrapped.reactions_given(row))
+        self.assertEqual(2, hof_wrapped.reactions_given(member))
+        self.assertEqual(7, hof_wrapped.reactions_given(row, counts_own=True))
+        self.assertEqual(7, hof_wrapped.reactions_given(member, counts_own=True))
+
+    def test_the_server_wrapped_follows_the_servers_setting_for_own_reactions(self):
+        rows = [dict(server_wrapped_row(), user_id=77, fan_of_users=json.dumps({"77": 9, "88": 1}),
+                     users_fans=json.dumps({"77": 9, "88": 3})),
+                dict(server_wrapped_row(), user_id=88, fan_of_users=json.dumps({"77": 3}),
+                     users_fans=json.dumps({"77": 1}))]
+
+        def top_fans(embed):
+            return next(field.value for field in embed.fields if field.name.startswith("👥 Top Fans"))
+
+        others_only = hof_wrapped.create_server_embed(wrapped_guild(), rows)
+        self.assertEqual("**<@88>**: 3 reactions\n**<@77>**: 1 reaction", top_fans(others_only))
+        self.assertIn("Total Reactions on HOF Posts: **4**", others_only.description)
+
+        own_included = hof_wrapped.create_server_embed(wrapped_guild(), rows, counts_own=True)
+        self.assertEqual("**<@77>**: 10 reactions\n**<@88>**: 3 reactions", top_fans(own_included))
+        self.assertIn("Total Reactions on HOF Posts: **13**", own_included.description)
+
+    def test_reads_whether_the_server_counts_the_authors_own_reaction(self):
+        """A server counts it unless turned off, as the setting's column defaults to it"""
+        for stored, counts in ((True, True), (None, True), (False, False)):
+            with self.subTest(stored=stored), \
+                    mock.patch.object(hof_wrapped.server_config_repo, "get_parameter_value",
+                                      lambda _connection, _guild, name, value=stored: value):
+                self.assertIs(counts, hof_wrapped.counts_own_reactions(object(), 1))
 
     def test_the_server_wrappeds_top_fans_by_reactions_given(self):
         rows = [dict(server_wrapped_row(), user_id=77, reaction_count=50, fan_of_users=json.dumps({"88": 2})),

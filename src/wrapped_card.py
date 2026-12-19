@@ -133,21 +133,35 @@ def _ranked(counts: dict, limit: int) -> list:
     return sorted(counts.items(), key=lambda item: item[1], reverse=True)[:limit]
 
 
+def reaction_total(counts: dict, own_id, counts_own_reactions: bool) -> int:
+    """
+    A member's reactions received or given, from the list of the members on the other side of them. Their
+    reactions to their own posts count where the server counts the author's own reaction toward its threshold
+    """
+    own_id = str(own_id)
+    return sum(count for member, count in counts.items()
+               if counts_own_reactions or str(member) != own_id)
+
+
 def build_summary(row: dict, totals: dict) -> Summary:
     """
     :param row: The member's hof_wrapped row
-    :param totals: hof_wrapped_repo.get_guild_wrapped_totals for the same server and year
+    :param totals: hof_wrapped_repo.get_guild_wrapped_totals for the same server and year, with
+                   counts_own_reactions: whether the server counts the author's own reaction toward its threshold
     """
     own_id = str(row["user_id"])
-    # A member reacting to their own posts is counted by Wrapped, but they are not their own fan
-    fans = {member: count for member, count in json.loads(row.get("users_fans") or "{}").items() if member != own_id}
-    fan_of = {member: count for member, count in json.loads(row.get("fan_of_users") or "{}").items()
-              if member != own_id}
+    counts_own = totals.get("counts_own_reactions", False)
+    all_fans = json.loads(row.get("users_fans") or "{}")
+    all_fan_of = json.loads(row.get("fan_of_users") or "{}")
+    # A member is never their own fan or favourite, whatever the server counts
+    fans = {member: count for member, count in all_fans.items() if member != own_id}
+    fan_of = {member: count for member, count in all_fan_of.items() if member != own_id}
     emojis = json.loads(row.get("most_used_emojis") or "{}")
     channels = json.loads(row.get("most_used_channels") or "{}")
     ranks = json.loads(row.get("user_ranks") or "{}")
     # One for each member who reacted to each of the member's posts, as the fan list counts them
-    received = sum(fans.values())
+    received = reaction_total(all_fans, own_id, counts_own)
+    given = reaction_total(all_fan_of, own_id, counts_own)
     # Everyone who is both a fan and someone the member is a fan of; the one with the most reactions both ways
     both_ways = [member for member in fans if member in fan_of]
     co_star = max(both_ways, key=lambda member: (fans[member] + fan_of[member], -int(member)), default=None)
@@ -155,7 +169,7 @@ def build_summary(row: dict, totals: dict) -> Summary:
         guild_id=row["guild_id"], user_id=row["user_id"], year=row["year"],
         posts=row.get("hof_message_posts") or 0,
         reactions_received=received,
-        reactions_given=sum(fan_of.values()),
+        reactions_given=given,
         messages_sent=row.get("messages_sent"),
         rank=ranks.get("hallOfFameMessagePosts"),
         members=totals["members"],
@@ -172,7 +186,7 @@ def build_summary(row: dict, totals: dict) -> Summary:
         loyal_fans=sum(1 for count in fans.values() if count >= LOYAL_VISITS),
         co_star=(int(co_star), fans[co_star], fan_of[co_star]) if co_star is not None else None,
         rank_values={"hallOfFameMessagePosts": row.get("hof_message_posts") or 0,
-                     "usersFans": received, "fanOfUsers": sum(fan_of.values()),
+                     "usersFans": received, "fanOfUsers": given,
                      "mostUsedChannels": len(channels)},
     )
 

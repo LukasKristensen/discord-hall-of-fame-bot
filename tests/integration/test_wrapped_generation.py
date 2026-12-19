@@ -478,9 +478,9 @@ class OptedOutFriendTests(WrappedTestCase):
         rank = hof_wrapped.rank_stats
         searched = []
 
-        def rank_then_opt_out(users):
+        def rank_then_opt_out(users, *rest):
             opt_out_repo.set_opted_out(self.connection, BOB.id, True)
-            return rank(users)
+            return rank(users, *rest)
 
         async def count(_bot, _guild_id, user_id, _year):
             searched.append(user_id)
@@ -760,6 +760,18 @@ class GlobalWrappedTotalsTests(DatabaseTestCase):
         self.assertEqual([0], sorted({row[0] for row in self.totals()}))
         self.assertEqual(dict.fromkeys(hof_wrapped_repo.GLOBAL_FIELDS, 0),
                          hof_wrapped_repo.get_member_global_wrapped(self.connection, 2, version.WRAPPED_YEAR))
+
+    def test_counts_reactions_to_own_posts_where_the_server_counts_the_authors_own_reaction(self):
+        self.execute("UPDATE hof_wrapped SET users_fans = %s, fan_of_users = %s WHERE guild_id = %s AND user_id = 1",
+                     (json.dumps({"1": 9, "7": 4, "8": 2}), json.dumps({"1": 9, "2": 5}), FIRST))
+
+        self.assertEqual(dict(zip(hof_wrapped_repo.GLOBAL_FIELDS, (5, 16, 14, 3, 3, 30))),
+                         hof_wrapped_repo.get_member_global_wrapped(self.connection, 1, version.WRAPPED_YEAR))
+
+        self.execute("UPDATE server_configs SET include_author_in_reaction_calculation = FALSE WHERE guild_id = %s",
+                     (FIRST,))
+        self.assertEqual(dict(zip(hof_wrapped_repo.GLOBAL_FIELDS, (5, 7, 5, 3, 3, 30))),
+                         hof_wrapped_repo.get_member_global_wrapped(self.connection, 1, version.WRAPPED_YEAR))
 
     def test_reads_a_servers_fame_rates(self):
         self.assertEqual([(3, 30), (4, 8)], sorted(hof_wrapped_repo.get_guild_fame_rates(
