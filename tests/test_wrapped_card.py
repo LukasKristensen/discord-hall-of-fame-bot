@@ -242,6 +242,18 @@ class WalkCardTests(unittest.TestCase):
 
         self.assertIn(f"star laid {timestamp(at(3, 6), 'D')} · first year on the walk", text)
 
+    def test_ends_by_asking_for_a_review_right_above_the_buttons(self):
+        """Asked once, in small text, with the link in it; a member's card keeps its buttons about the member"""
+        for walk_value in (walk(), None):
+            with self.subTest(walk=walk_value is not None):
+                container = self.card(walk_value).children[0]
+                items = list(container.children)
+
+                self.assertEqual(messages.WRAPPED_REVIEW_ASK, items[-2].content)
+                self.assertIsInstance(items[-1], discord.ui.ActionRow)
+                self.assertNotIn(messages.REVIEW_BUTTON, buttons(self.card(walk_value)))
+                self.assertEqual(1, texts(self.card(walk_value)).count(messages.REVIEW_URL))
+
     def test_without_a_walk_the_card_still_has_the_wrapped(self):
         """Before main lends a database connection, or for a card made without one"""
         text = texts(self.card())

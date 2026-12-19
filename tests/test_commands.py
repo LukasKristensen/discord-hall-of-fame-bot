@@ -201,8 +201,9 @@ class LinkButtonTests(unittest.IsolatedAsyncioTestCase):
     async def test_vote_offers_only_the_vote_link(self):
         self.assertEqual([(messages.VOTE_BUTTON, messages.VOTE_URL)], link_buttons(commands.build_vote_view()))
 
-    async def test_server_wrapped_asks_for_an_install_then_a_vote(self):
-        self.assertEqual([(messages.INVITE_BUTTON, messages.INVITE_URL), (messages.VOTE_BUTTON, messages.VOTE_URL)],
+    async def test_server_wrapped_asks_for_an_install_a_vote_and_a_review(self):
+        self.assertEqual([(messages.INVITE_BUTTON, messages.INVITE_URL), (messages.VOTE_BUTTON, messages.VOTE_URL),
+                          (messages.REVIEW_BUTTON, messages.REVIEW_URL)],
                          link_buttons(commands.build_server_wrapped_view()))
 
     async def test_buttons_are_links_that_never_expire(self):
@@ -217,7 +218,7 @@ class LinkButtonTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_labels_fit_discords_button_limit(self):
         for label in (messages.INVITE_BUTTON, messages.USER_INSTALL_BUTTON, messages.VOTE_BUTTON,
-                      messages.SUPPORT_SERVER_BUTTON):
+                      messages.REVIEW_BUTTON, messages.SUPPORT_SERVER_BUTTON):
             with self.subTest(label=label):
                 self.assertLessEqual(len(label), 80)
 
@@ -851,6 +852,13 @@ class ServerWrappedEmbedTests(unittest.TestCase):
         embed = hof_wrapped.create_server_embed(wrapped_guild(), [server_wrapped_row()])
 
         self.assertTrue(any(command_refs.HOF_WRAPPED in field.value for field in embed.fields))
+
+    def test_asks_for_a_review_with_its_link_next_to_the_own_wrapped(self):
+        embed = hof_wrapped.create_server_embed(wrapped_guild(), [server_wrapped_row()])
+
+        own = next(field.value for field in embed.fields if command_refs.HOF_WRAPPED in field.value)
+        self.assertTrue(own.endswith(messages.REVIEW_ASK))
+        self.assertIn(f"({messages.REVIEW_URL})", messages.REVIEW_ASK)
 
     def test_footer_fits_on_one_line(self):
         self.assertLessEqual(len(messages.SERVER_WRAPPED_FOOTER), 60)

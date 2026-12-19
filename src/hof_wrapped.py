@@ -724,7 +724,8 @@ def create_server_embed(guild, users, post=None):
 
     embed.add_field(
         name="🔔 Get Your Own Hall Of Fame Wrapped!",
-        value=f"Use the command {command_refs.HOF_WRAPPED} to get your personal Hall Of Fame Wrapped summary!",
+        value=(f"Use the command {command_refs.HOF_WRAPPED} to get your personal Hall Of Fame Wrapped summary!\n\n"
+               f"{messages.REVIEW_ASK}"),
         inline=False
     )
 

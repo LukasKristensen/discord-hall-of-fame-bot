@@ -846,6 +846,7 @@ def wrapped_container(summary: Summary, name: str, avatar_url: str | None, best_
     if link:
         buttons.append(discord.ui.Button(style=discord.ButtonStyle.link, label=messages.WRAPPED_JUMP, url=link))
     buttons.append(MineButton(summary.guild_id))
+    container.add_item(discord.ui.TextDisplay(messages.WRAPPED_REVIEW_ASK))
     container.add_item(discord.ui.ActionRow(*buttons))
     return container
 
