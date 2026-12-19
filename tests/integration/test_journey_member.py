@@ -222,16 +222,14 @@ class WrappedTests(JourneyTestCase):
         # Last year's Wrapped is out whatever the date, unlike one whose December has not come yet
         last_year = datetime.datetime.now(datetime.timezone.utc).year - 1
         for target, name, value in ((version, "WRAPPED_YEAR", last_year),
-                                    (hof_wrapped.environment, "database_settings", lambda: settings),
-                                    (hof_wrapped, "users", {}), (hof_wrapped, "total_hall_of_fame_posts", 0),
-                                    (hof_wrapped, "rankings", None)):
+                                    (hof_wrapped.environment, "database_settings", lambda: settings)):
             patcher = mock.patch.object(target, name, value)
             patcher.start()
             self.addCleanup(patcher.stop)
 
     async def generate(self):
         with mock.patch("builtins.print"):
-            await hof_wrapped.main(GUILD, self.bot, self.config.reaction_threshold, self.connection)
+            await hof_wrapped.main(GUILD, self.bot, self.connection)
 
     def view_text(self, view) -> str:
         texts = [item.content for item in view.walk_children() if isinstance(item, discord.ui.TextDisplay)]
