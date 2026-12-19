@@ -315,7 +315,7 @@ class WrappedTests(JourneyTestCase):
 
         server = self.command(FANS[0])
         await main.server_hof_wrapped_command.callback(server)
-        self.assertIsNotNone(server.last.embed)
+        self.assertIsInstance(server.last.view, discord.ui.LayoutView)
         fans = json.loads(hof_wrapped_repo.get_hof_wrapped(self.connection, GUILD, AUTHOR.id,
                                                            version.WRAPPED_YEAR)["users_fans"])
         self.assertEqual({str(fan.id) for fan in FANS[:3]}, set(fans))

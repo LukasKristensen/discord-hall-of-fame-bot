@@ -189,6 +189,20 @@ def link_buttons(view):
     return [(button.label, button.url) for button in view.children]
 
 
+def gallery_urls(view) -> list[str]:
+    """The pictures and videos a card shows in its media galleries"""
+    return [item.media.url for child in view.walk_children() if isinstance(child, discord.ui.MediaGallery)
+            for item in child.items]
+
+
+def card_text(view) -> str:
+    return "\n".join(child.content for child in view.walk_children() if isinstance(child, discord.ui.TextDisplay))
+
+
+def card_buttons(view) -> list:
+    return [(child.label, child.url) for child in view.walk_children() if isinstance(child, discord.ui.Button)]
+
+
 class LinkButtonTests(unittest.IsolatedAsyncioTestCase):
     """The buttons under /invite, /vote and /help. Views need a running event loop, hence async tests."""
 
@@ -204,12 +218,11 @@ class LinkButtonTests(unittest.IsolatedAsyncioTestCase):
     async def test_server_wrapped_asks_for_an_install_a_vote_and_a_review(self):
         self.assertEqual([(messages.INVITE_BUTTON, messages.INVITE_URL), (messages.VOTE_BUTTON, messages.VOTE_URL),
                           (messages.REVIEW_BUTTON, messages.REVIEW_URL)],
-                         link_buttons(commands.build_server_wrapped_view()))
+                         link_buttons(commands.build_server_wrapped_buttons()))
 
     async def test_buttons_are_links_that_never_expire(self):
         """A non-link button would need a callback, and a timeout would grey the buttons out."""
-        for view in (commands.build_invite_view(), commands.build_vote_view(), commands.build_help_view(),
-                     commands.build_server_wrapped_view()):
+        for view in (commands.build_invite_view(), commands.build_vote_view(), commands.build_help_view()):
             with self.subTest(view=link_buttons(view)):
                 self.assertIsNone(view.timeout)
                 for button in view.children:
@@ -838,7 +851,8 @@ class ServerWrappedEmbedTests(unittest.TestCase):
         last = embed.fields[-1]
         self.assertEqual("🔥 Most Reacted HOF Post", last.name)
         self.assertEqual(f"> What a goal\n> second line\n{self.JUMP}", last.value)
-        self.assertEqual("https://cdn.example/cat.png", embed.image.url)
+        self.assertEqual(["https://cdn.example/cat.png"], gallery_urls(
+            hof_wrapped.server_wrapped_view(wrapped_guild(), [server_wrapped_row()], best_post_message())))
         self.assertIn(command_refs.HOF_WRAPPED, embed.fields[-2].value)
 
     def test_only_the_link_without_the_post(self):
@@ -846,27 +860,21 @@ class ServerWrappedEmbedTests(unittest.TestCase):
         embed = hof_wrapped.create_server_embed(wrapped_guild(), [server_wrapped_row()])
 
         self.assertEqual(self.JUMP, embed.fields[-1].value)
-        self.assertIsNone(embed.image.url)
+        self.assertEqual([], gallery_urls(hof_wrapped.server_wrapped_view(wrapped_guild(), [server_wrapped_row()])))
 
     def test_neither_words_nor_picture_from_an_age_restricted_channel(self):
         embed = hof_wrapped.create_server_embed(wrapped_guild(), [server_wrapped_row()], best_post_message(nsfw=True))
 
         self.assertEqual(self.JUMP, embed.fields[-1].value)
-        self.assertIsNone(embed.image.url)
-
-    def test_no_picture_behind_a_spoiler_or_from_a_video(self):
-        """An embed cannot hide a picture behind a spoiler, and cannot play a video"""
-        for message in (best_post_message(spoiler=True), best_post_message(content_type="video/mp4")):
-            with self.subTest(message.attachments[0].content_type):
-                embed = hof_wrapped.create_server_embed(wrapped_guild(), [server_wrapped_row()], message)
-                self.assertIsNone(embed.image.url)
-                self.assertIn("> What a goal", embed.fields[-1].value)
+        self.assertEqual([], gallery_urls(hof_wrapped.server_wrapped_view(wrapped_guild(), [server_wrapped_row()],
+                                                                          best_post_message(nsfw=True))))
 
     def test_a_post_without_words_shows_its_picture_and_link(self):
         embed = hof_wrapped.create_server_embed(wrapped_guild(), [server_wrapped_row()], best_post_message(content=""))
 
         self.assertEqual(self.JUMP, embed.fields[-1].value)
-        self.assertEqual("https://cdn.example/cat.png", embed.image.url)
+        self.assertEqual(["https://cdn.example/cat.png"], gallery_urls(hof_wrapped.server_wrapped_view(
+            wrapped_guild(), [server_wrapped_row()], best_post_message(content=""))))
 
     def test_the_post_with_the_most_reactions_of_any_member(self):
         rows = [server_wrapped_row(), {**server_wrapped_row(), "user_id": 78, "most_reacted_post_reaction_count": 14,
@@ -882,16 +890,6 @@ class ServerWrappedEmbedTests(unittest.TestCase):
 
         self.assertEqual(messages.SERVER_WRAPPED_FOOTER, embed.footer.text)
         self.assertIn("/invite", embed.footer.text)
-
-    def test_footer_shows_the_bots_logo(self):
-        embed = hof_wrapped.create_server_embed(wrapped_guild("https://cdn.example/bot.png"), [server_wrapped_row()])
-
-        self.assertEqual("https://cdn.example/bot.png", embed.footer.icon_url)
-
-    def test_footer_leaves_out_the_logo_when_the_bot_has_no_avatar(self):
-        embed = hof_wrapped.create_server_embed(wrapped_guild(), [server_wrapped_row()])
-
-        self.assertIsNone(embed.footer.icon_url)
 
     def test_still_points_members_to_their_own_wrapped(self):
         embed = hof_wrapped.create_server_embed(wrapped_guild(), [server_wrapped_row()])
@@ -922,8 +920,8 @@ class PostServerWrappedTests(unittest.IsolatedAsyncioTestCase):
             def permissions_for(self, _member):
                 return types.SimpleNamespace(send_messages=True)
 
-            async def send(self, embed=None, view=None):
-                sent.append((embed, view))
+            async def send(self, view=None, allowed_mentions=None):
+                sent.append((view, allowed_mentions))
 
         board = Board()
         guild = wrapped_guild()
@@ -938,21 +936,23 @@ class PostServerWrappedTests(unittest.IsolatedAsyncioTestCase):
                                return_value=[server_wrapped_row()]), \
                 mock.patch.object(hof_wrapped.server_config_repo, "get_parameter_value", return_value=10), \
                 mock.patch.object(hof_wrapped.wrapped_card, "fetch_post", fetch_post):
-            await hof_wrapped.post_server_wrapped_embed(guild, connection=None)
+            await hof_wrapped.post_server_wrapped(guild, connection=None)
 
         self.assertEqual(1, len(sent))
-        embed, view = sent[0]
+        view, allowed_mentions = sent[0]
         self.assertEqual([(5, 6)], fetched, "the most reacted post is read for its words and picture")
-        self.assertEqual("https://cdn.example/cat.png", embed.image.url)
-        self.assertEqual(messages.SERVER_WRAPPED_FOOTER, embed.footer.text)
-        self.assertEqual(link_buttons(commands.build_server_wrapped_view()), link_buttons(view))
+        self.assertEqual(["https://cdn.example/cat.png"], gallery_urls(view))
+        self.assertIn(messages.SERVER_WRAPPED_FOOTER, card_text(view))
+        self.assertEqual(link_buttons(commands.build_server_wrapped_buttons()), card_buttons(view))
+        self.assertEqual(discord.AllowedMentions.none().to_dict(), allowed_mentions.to_dict(),
+                         "the card names members, who are not pinged")
 
 
 class SentViewTests(unittest.IsolatedAsyncioTestCase):
     async def test_views_that_are_sent_are_already_stopped(self):
         """discord.py keeps every unfinished view it sends until restart; a stopped one is still drawn."""
         for build in (commands.build_help_view, commands.build_vote_view, commands.build_invite_view,
-                      commands.build_server_wrapped_view, commands.build_check_setup_view, commands.build_welcome_view):
+                      commands.build_check_setup_view, commands.build_welcome_view):
             with self.subTest(view=build.__name__):
                 self.assertTrue(build().is_finished())
 

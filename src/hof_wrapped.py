@@ -669,8 +669,8 @@ def reactions_given(user, counts_own: bool = False) -> int:
 
 def create_server_embed(guild, users, post=None, counts_own: bool = False):
     """
-    The server's Wrapped, ending on its most reacted post: its words and its picture at the bottom, when the post
-    was read from Discord
+    The server Wrapped's words, ending on its most reacted post's words and link when the post was read from
+    Discord. server_wrapped_view lays them out as the card that is sent, with the post's picture or video
     :param post: The most reacted post's message, from fetch_most_reacted_post, None to show only its link
     :param counts_own: Whether the server counts the author's own reaction toward its threshold, from
                        counts_own_reactions, which decides whether members' reactions to their own posts count
@@ -771,23 +771,47 @@ def create_server_embed(guild, users, post=None, counts_own: bool = False):
             value=most_reacted_post_text(post, jump_url, count),
             inline=False
         )
-        # An embed cannot hide a picture behind a spoiler, so a spoilered one is left out
-        image = wrapped_card.best_post_image(post)
-        if image is not None and not image.spoiler:
-            embed.set_image(url=image.media.url)
-    # The global avatar rather than a server's custom bot profile, the same logo as on board posts
-    avatar = getattr(getattr(guild, "me", None), "avatar", None)
-    embed.set_footer(text=messages.SERVER_WRAPPED_FOOTER, icon_url=avatar.url if avatar else None)
+    embed.set_footer(text=messages.SERVER_WRAPPED_FOOTER)
     return embed
 
-async def post_server_wrapped_embed(guild, connection):
+
+def server_wrapped_view(guild, users, post=None, counts_own: bool = False) -> discord.ui.LayoutView:
+    """
+    The server's Wrapped as it is sent: the words of create_server_embed in a card, with the most reacted post's
+    picture or video under them. A card rather than an embed, since an embed cannot play a video. The media is
+    chosen as on /hof_wrapped, by wrapped_card.best_post_media, so both Wrapped show the same. The card names
+    members, so it is sent without pinging anyone
+    :param post: The most reacted post's message, from fetch_most_reacted_post, None to show only its link
+    :param counts_own: Whether the server counts the author's own reaction, as for create_server_embed
+    """
+    embed = create_server_embed(guild, users, post, counts_own)
+    container = discord.ui.Container(accent_colour=embed.colour)
+    heading = f"## {embed.title}\n{embed.description}"
+    if embed.thumbnail.url:
+        container.add_item(discord.ui.Section(heading, accessory=discord.ui.Thumbnail(embed.thumbnail.url)))
+    else:
+        container.add_item(discord.ui.TextDisplay(heading))
+    for field in embed.fields:
+        container.add_item(discord.ui.TextDisplay(f"**{field.name}**\n{field.value}"))
+    media = wrapped_card.best_post_media(post) if most_reacted_post(users) else None
+    if media is not None:
+        container.add_item(discord.ui.MediaGallery(media))
+    container.add_item(discord.ui.TextDisplay(f"-# {embed.footer.text}"))
+    container.add_item(commands_module.build_server_wrapped_buttons())
+    view = discord.ui.LayoutView(timeout=None)
+    view.add_item(container)
+    # Only link buttons, which need no callback. Stopped, so discord.py does not keep it until restart
+    view.stop()
+    return view
+
+async def post_server_wrapped(guild, connection):
     if guild is None:
         print(f"Guild with ID {guild} not found.")
         return
 
     hof_wrapped_data = hof_wrapped_repo.get_all_hof_wrapped_for_guild(connection, guild.id, version.WRAPPED_YEAR)
     post = await fetch_most_reacted_post(guild, hof_wrapped_data)
-    embed = create_server_embed(guild, hof_wrapped_data, post, counts_own_reactions(connection, guild.id))
+    view = server_wrapped_view(guild, hof_wrapped_data, post, counts_own_reactions(connection, guild.id))
 
     # hall of fame channel
     hall_of_fame_channel_id = server_config_repo.get_parameter_value(connection, guild.id, "hall_of_fame_channel_id")
@@ -797,7 +821,7 @@ async def post_server_wrapped_embed(guild, connection):
         print(f"No suitable channel found to post the Hall Of Fame Wrapped in guild {guild.name} (ID: {guild.id}).")
         return
 
-    await post_channel.send(embed=embed, view=commands_module.build_server_wrapped_view())
+    await post_channel.send(view=view, allowed_mentions=discord.AllowedMentions.none())
     print(f"Posted Hall Of Fame Wrapped for guild {guild.name} (ID: {guild.id}) in channel {post_channel.name}.")
 
 # How many servers' Wrapped are made at once. Discord limits requests for each channel and each server, so servers
@@ -837,7 +861,7 @@ async def make_server_wrapped(guild, bot) -> None:
 
         # A server whose posts are all from earlier years has no Wrapped this year, so nothing is posted
         if posts_this_year > 0:
-            await post_server_wrapped_embed(guild, connection)
+            await post_server_wrapped(guild, connection)
 
         hof_wrapped_guild_status_repo.mark_hof_wrapped_as_processed(connection, guild.id, version.WRAPPED_YEAR, completion_time.total_seconds())
     finally:
