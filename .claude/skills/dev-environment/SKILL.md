@@ -92,3 +92,12 @@ Output goes to `graphs/<UTC timestamp>/`, with a CSV next to each chart.
   measuring-point bug in `stats/metrics.py`, not real data. Check when each value is sampled. The maths
   lives in `stats/metrics.py` without plotting imports, so it is covered by
   `tests/test_stats_metrics.py`; fix it there with a test.
+- **The script exits silently** (no output at all, exit code 127 in Git Bash, `-1066598273` /
+  `0xc06d007f` in PowerShell) means the environment's BLAS cannot load, not a bug in the report: the
+  crash hits at the first matplotlib draw, before buffered prints are flushed. Confirm with
+  `python.exe -X faulthandler -c "import numpy as np; np.dot(np.eye(3), np.eye(3))"`. conda-forge's
+  MKL build of `libblas` fails this way on this machine, so `hof313` uses OpenBLAS. If a later
+  `conda install` brings MKL back, switch again:
+  ```bash
+  /c/Users/lukas/miniforge3/Scripts/conda.exe install -n hof313 -y "libblas=*=*openblas"
+  ```
