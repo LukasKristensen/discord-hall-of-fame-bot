@@ -33,14 +33,29 @@ def filter_whitelisted_reactions(reactions: list[discord.Reaction], config: dict
     return [reaction for reaction in reactions if is_whitelisted(reaction)]
 
 
-async def author_has_reacted(reaction: discord.Reaction, author_id: int) -> bool:
+async def users_of(reaction: discord.Reaction, reactors: dict = None) -> list:
+    """
+    Who put a reaction on. Asking Discord costs a request per reaction and per hundred users
+    :param reaction: The reaction
+    :param reactors: The users of each of the message's reactions by emoji, when they were already read from
+        Discord, so they are not asked for again
+    """
+    if reactors is not None:
+        return reactors[reaction.emoji]
+    return [user async for user in reaction.users()]
+
+
+async def author_has_reacted(reaction: discord.Reaction, author_id: int, reactors: dict = None) -> bool:
     """
     Check whether the author of a message is among the users of a reaction.
     Only called when the author should be excluded, as it costs an API request per reaction.
     :param reaction:
     :param author_id:
+    :param reactors: The users of each reaction by emoji, when already read from Discord
     :return: True if the author reacted
     """
+    if reactors is not None:
+        return any(user.id == author_id for user in reactors[reaction.emoji])
     async for user in reaction.users():
         if user.id == author_id:
             return True
@@ -73,13 +88,15 @@ def most_reacted_emoji(reactions: list[discord.Reaction], guild_id, connection, 
     return biggest.emoji
 
 
-async def total_reaction_count(message: discord.Message, guild_id, connection, config: dict = None) -> int:
+async def total_reaction_count(message: discord.Message, guild_id, connection, config: dict = None,
+                               reactors: dict = None) -> int:
     """
     Returns the total number of reactions, taking into account the custom emoji check logic and whitelisted emojis.
     :param message:
     :param guild_id:
     :param connection:
     :param config: The reaction related server configuration, fetched when not supplied
+    :param reactors: The users of each reaction by emoji, when already read from Discord
     :return:
     """
     config = config if config is not None else server_config_repo.get_reaction_config(connection, guild_id)
@@ -89,19 +106,20 @@ async def total_reaction_count(message: discord.Message, guild_id, connection, c
     total_count = 0
     for reaction in reactions:
         react_count = reaction.count
-        if not include_author_in_threshold and await author_has_reacted(reaction, message.author.id):
+        if not include_author_in_threshold and await author_has_reacted(reaction, message.author.id, reactors):
             react_count -= 1
         total_count += react_count
 
     return total_count
 
 
-async def unique_reactor_count(message: discord.Message, connection, config: dict = None) -> int:
+async def unique_reactor_count(message: discord.Message, connection, config: dict = None, reactors: dict = None) -> int:
     """
     Returns the number of unique reactors for a message, excluding the author if configured.
     :param message:
     :param connection:
     :param config: The reaction related server configuration, fetched when not supplied
+    :param reactors: The users of each reaction by emoji, when already read from Discord
     :return:
     """
     config = config if config is not None else server_config_repo.get_reaction_config(connection, message.guild.id)
@@ -110,19 +128,21 @@ async def unique_reactor_count(message: discord.Message, connection, config: dic
 
     unique_users = set()
     for reaction in reactions:
-        async for user in reaction.users():
+        for user in await users_of(reaction, reactors):
             if not include_author_in_threshold and user.id == message.author.id:
                 continue
             unique_users.add(user.id)
     return len(unique_users)
 
 
-async def most_reacted_emoji_from_message(message: discord.Message, connection, config: dict = None) -> int:
+async def most_reacted_emoji_from_message(message: discord.Message, connection, config: dict = None,
+                                          reactors: dict = None) -> int:
     """
     Returns the most reactions from the highest reacted emoji in a message.
     :param message:
     :param connection:
     :param config: The reaction related server configuration, fetched when not supplied
+    :param reactors: The users of each reaction by emoji, when already read from Discord
     :return:
     """
     config = config if config is not None else server_config_repo.get_reaction_config(connection, message.guild.id)
@@ -132,26 +152,27 @@ async def most_reacted_emoji_from_message(message: discord.Message, connection, 
     max_reaction_count = 0
     for reaction in reactions:
         react_count = reaction.count
-        if not include_author_in_threshold and await author_has_reacted(reaction, message.author.id):
+        if not include_author_in_threshold and await author_has_reacted(reaction, message.author.id, reactors):
             react_count -= 1
         max_reaction_count = react_count if react_count > max_reaction_count else max_reaction_count
 
     return max_reaction_count
 
 
-async def reaction_count(message, connection, config: dict = None) -> int:
+async def reaction_count(message, connection, config: dict = None, reactors: dict = None) -> int:
     """
     Returns the reaction count of a message based on the server configuration.
     :param message:
     :param connection:
     :param config: The reaction related server configuration, fetched when not supplied
+    :param reactors: The users of each reaction by emoji, when already read from Discord
     :return:
     """
     config = config if config is not None else server_config_repo.get_reaction_config(connection, message.guild.id)
     calculation_method = config.get("reaction_count_calculation_method")
 
     if calculation_method == calculation_method_type.TOTAL_REACTIONS:
-        return await total_reaction_count(message, message.guild.id, connection, config)
+        return await total_reaction_count(message, message.guild.id, connection, config, reactors)
     if calculation_method == calculation_method_type.UNIQUE_USERS:
-        return await unique_reactor_count(message, connection, config)
-    return await most_reacted_emoji_from_message(message, connection, config)
+        return await unique_reactor_count(message, connection, config, reactors)
+    return await most_reacted_emoji_from_message(message, connection, config, reactors)

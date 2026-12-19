@@ -55,12 +55,9 @@ class WrappedTestCase(DatabaseTestCase):
         self.feature(self.second_channel, 10, DAVE, {"🔥": [ALICE.id]})
 
         settings = {"dsn": database_url(), "options": f"-c search_path={self.schema} -c TimeZone=UTC"}
-        for target, name, value in ((hof_wrapped.environment, "database_settings", lambda: settings),
-                                    (hof_wrapped, "users", {}), (hof_wrapped, "total_hall_of_fame_posts", 0),
-                                    (hof_wrapped, "rankings", None)):
-            patcher = mock.patch.object(target, name, value)
-            patcher.start()
-            self.addCleanup(patcher.stop)
+        patcher = mock.patch.object(hof_wrapped.environment, "database_settings", lambda: settings)
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def feature(self, channel, message_id, author, reactions, created_at=IN_THE_YEAR):
         message = channel.add(message_id, author, created_at=created_at)
@@ -72,7 +69,7 @@ class WrappedTestCase(DatabaseTestCase):
 
     async def generate(self, guild_id):
         with mock.patch("builtins.print"):
-            await hof_wrapped.main(guild_id, self.bot, 3, self.connection)
+            await hof_wrapped.main(guild_id, self.bot, self.connection)
 
     def wrapped(self, guild_id, user_id):
         row = hof_wrapped_repo.get_hof_wrapped(self.connection, guild_id, user_id, version.WRAPPED_YEAR)
@@ -109,8 +106,8 @@ class WrappedGenerationTests(WrappedTestCase):
     async def test_a_member_who_only_reacted_and_opts_out_while_wrapped_runs_gets_no_wrapped(self):
         read_posts = hof_wrapped.process_hof_messages_from_db
 
-        async def read_then_opt_out(guild, connection):
-            result = await read_posts(guild, connection)
+        async def read_then_opt_out(run, guild, connection):
+            result = await read_posts(run, guild, connection)
             opt_out_repo.set_opted_out(self.connection, CAROL.id, True)
             return result
 
@@ -144,7 +141,7 @@ class WrappedGenerationTests(WrappedTestCase):
     async def test_says_how_many_of_the_years_posts_it_counted(self):
         """The script posts a server's Wrapped only when this is above 0."""
         with mock.patch("builtins.print"):
-            self.assertEqual(3, await hof_wrapped.main(FIRST, self.bot, 3, self.connection))
+            self.assertEqual(3, await hof_wrapped.main(FIRST, self.bot, self.connection))
 
     async def test_a_server_with_posts_only_from_earlier_years_counts_none(self):
         """It was posted a server Wrapped in December, because it had posts at all."""
@@ -152,7 +149,7 @@ class WrappedGenerationTests(WrappedTestCase):
         self.execute("DELETE FROM hall_of_fame_message WHERE message_id = 10")
 
         with mock.patch("builtins.print"):
-            self.assertEqual(0, await hof_wrapped.main(SECOND, self.bot, 3, self.connection))
+            self.assertEqual(0, await hof_wrapped.main(SECOND, self.bot, self.connection))
 
     async def test_a_year_without_posts_saves_no_wrapped(self):
         """Every member ever featured was saved without a post, so /server_hof_wrapped found a Wrapped for it."""
@@ -196,7 +193,7 @@ class WrappedGenerationTests(WrappedTestCase):
         del self.second_channel.messages[10]
 
         with mock.patch("builtins.print"):
-            self.assertEqual(0, await hof_wrapped.main(SECOND, self.bot, 3, self.connection))
+            self.assertEqual(0, await hof_wrapped.main(SECOND, self.bot, self.connection))
 
     async def test_the_earlier_years_posts_are_not_fetched(self):
         """Each would be fetched from Discord only to be dropped for its year."""
@@ -315,8 +312,8 @@ class WrappedGenerationTests(WrappedTestCase):
         """Run Wrapped with the member deleting their data after the posts were read"""
         read_posts = hof_wrapped.process_hof_messages_from_db
 
-        async def read_then_delete(guild, connection):
-            result = await read_posts(guild, connection)
+        async def read_then_delete(run, guild, connection):
+            result = await read_posts(run, guild, connection)
             self.delete_data(member)
             return result
 
@@ -344,8 +341,8 @@ class WrappedGenerationTests(WrappedTestCase):
         save = hof_wrapped.save_user_wrapped_to_db
         saved = []
 
-        def save_then_delete(guild_id, user, year):
-            save(guild_id, user, year)
+        def save_then_delete(guild_id, user, year, rankings=None):
+            save(guild_id, user, year, rankings)
             saved.append(user.id)
             if len(saved) == 1:
                 self.delete_data(member)
@@ -462,8 +459,8 @@ class OptedOutFriendTests(WrappedTestCase):
     async def test_a_friend_who_opts_out_while_wrapped_runs_is_left_out(self):
         read_posts = hof_wrapped.process_hof_messages_from_db
 
-        async def read_then_opt_out(guild, connection):
-            result = await read_posts(guild, connection)
+        async def read_then_opt_out(run, guild, connection):
+            result = await read_posts(run, guild, connection)
             opt_out_repo.set_opted_out(self.connection, BOB.id, True)
             return result
 
@@ -537,8 +534,8 @@ class WrappedRacesTests(WrappedTestCase):
     async def generate_with(self, after_reading):
         read_posts = hof_wrapped.process_hof_messages_from_db
 
-        async def read_then(guild, connection):
-            result = await read_posts(guild, connection)
+        async def read_then(run, guild, connection):
+            result = await read_posts(run, guild, connection)
             after_reading()
             return result
 
@@ -568,14 +565,14 @@ class WrappedRacesTests(WrappedTestCase):
     async def main_with(self, guild_id, after_reading) -> int:
         read_posts = hof_wrapped.process_hof_messages_from_db
 
-        async def read_then(guild, connection):
-            result = await read_posts(guild, connection)
+        async def read_then(run, guild, connection):
+            result = await read_posts(run, guild, connection)
             after_reading()
             return result
 
         with mock.patch.object(hof_wrapped, "process_hof_messages_from_db", read_then), \
                 mock.patch("builtins.print"):
-            return await hof_wrapped.main(guild_id, self.bot, 3, self.connection)
+            return await hof_wrapped.main(guild_id, self.bot, self.connection)
 
     async def test_says_only_the_posts_saved_after_a_member_opts_out(self):
         """Alice's two posts were counted when read, so the server's Wrapped was announced with three."""

@@ -36,11 +36,14 @@ class FakeResponse:
         self.ephemeral = []
         self.views = []
         self.files = []
+        self.allowed_mentions = []
         self.edits = []
         self.deferred = False
         self.deferred_ephemeral = False
 
-    async def send_message(self, content=None, embed=None, ephemeral=False, view=None, files=None):
+    async def send_message(self, content=None, embed=None, ephemeral=False, view=None, files=None,
+                           allowed_mentions=None):
+        self.allowed_mentions.append(allowed_mentions)
         self.messages.append(embed if embed is not None else content)
         self.contents.append(content)
         self.ephemeral.append(ephemeral)
@@ -2866,14 +2869,15 @@ class WrappedCommandTests(CommandTestCase):
     async def test_shows_the_servers_wrapped(self):
         self.patch(main.hof_wrapped_repo, "check_if_guild_wrapped_data_exists", lambda *_args: True)
         self.patch(main.hof_wrapped_repo, "get_all_hof_wrapped_for_guild", lambda *_args: [])
-        self.patch(main.hof_wrapped, "create_server_embed",
-                   lambda guild, rows, post=None, counts_own=False: "server embed")
+        self.patch(main.hof_wrapped, "server_wrapped_view",
+                   lambda guild, rows, post=None, counts_own=False: "server card")
         interaction = FakeInteraction()
         await main.server_hof_wrapped_command.callback(interaction)
 
-        self.assertEqual(["server embed"], interaction.response.messages)
-        self.assertEqual([messages.INVITE_URL, messages.VOTE_URL, messages.REVIEW_URL],
-                         [button.url for button in interaction.response.views[0].children])
+        self.assertEqual(["server card"], interaction.response.views)
+        self.assertEqual([None], interaction.response.messages, "a card is sent on its own, without an embed")
+        self.assertEqual(discord.AllowedMentions.none().to_dict(),
+                         interaction.response.allowed_mentions[0].to_dict(), "the card names members without pinging")
 
     async def test_says_so_when_the_server_has_no_wrapped(self):
         self.patch(main.hof_wrapped_repo, "check_if_guild_wrapped_data_exists", lambda *_args: False)

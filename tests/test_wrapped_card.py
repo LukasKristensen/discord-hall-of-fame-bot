@@ -1303,12 +1303,13 @@ class OwnReactionTests(unittest.IsolatedAsyncioTestCase):
         async def count(*_args, **_kwargs):
             return 2
 
-        with mock.patch.dict(hof_wrapped.users, {author: hof_wrapped.User(author), friend: hof_wrapped.User(friend)},
-                             clear=True), mock.patch.object(hof_wrapped.message_reactions, "reaction_count", count):
-            await hof_wrapped.process_message_reactions(message, None)
-            self.assertEqual({author: 1, friend: 1}, hof_wrapped.users[author].usersFans)
-            self.assertEqual({author: 1}, hof_wrapped.users[author].fanOfUsers)
-            self.assertEqual({author: 1}, hof_wrapped.users[friend].fanOfUsers)
+        run = hof_wrapped.ServerWrapped(200)
+        run.users.update({author: hof_wrapped.User(author), friend: hof_wrapped.User(friend)})
+        with mock.patch.object(hof_wrapped.message_reactions, "reaction_count", count):
+            await hof_wrapped.process_message_reactions(run, message, None)
+        self.assertEqual({author: 1, friend: 1}, run.users[author].usersFans)
+        self.assertEqual({author: 1}, run.users[author].fanOfUsers)
+        self.assertEqual({author: 1}, run.users[friend].fanOfUsers)
 
     def test_the_card_never_names_the_member_and_counts_own_reactions_as_the_server_does(self):
         row = dict(users_fans=json.dumps({str(USER_ID): 7, str(FAN_ID): 20, "91": 10}),
@@ -1346,11 +1347,12 @@ class ReactorsTests(unittest.IsolatedAsyncioTestCase):
         async def count(*_args, **_kwargs):
             return len(reactors)
 
-        with mock.patch.dict(hof_wrapped.users, {author: hof_wrapped.User(author)}, clear=True), \
-                mock.patch.object(hof_wrapped, "left_out", set(left_out)), \
-                mock.patch.object(hof_wrapped.message_reactions, "reaction_count", count):
-            await hof_wrapped.process_message_reactions(message, None)
-            return dict(hof_wrapped.users)
+        run = hof_wrapped.ServerWrapped(200)
+        run.users[author] = hof_wrapped.User(author)
+        run.left_out = set(left_out)
+        with mock.patch.object(hof_wrapped.message_reactions, "reaction_count", count):
+            await hof_wrapped.process_message_reactions(run, message, None)
+        return dict(run.users)
 
     async def test_a_member_who_only_reacted_is_added_with_their_reaction(self):
         import types
@@ -1405,10 +1407,11 @@ class ReactionsGivenTests(unittest.IsolatedAsyncioTestCase):
             return len(reactions)
 
         members = {user_id: hof_wrapped.User(user_id) for user_id in {author, *emojis_by_member}}
-        with mock.patch.dict(hof_wrapped.users, members, clear=True), \
-                mock.patch.object(hof_wrapped.message_reactions, "reaction_count", count):
-            await hof_wrapped.process_message_reactions(message, None)
-            return {user_id: user.reactionCount for user_id, user in hof_wrapped.users.items()}
+        run = hof_wrapped.ServerWrapped(200)
+        run.users.update(members)
+        with mock.patch.object(hof_wrapped.message_reactions, "reaction_count", count):
+            await hof_wrapped.process_message_reactions(run, message, None)
+        return {user_id: user.reactionCount for user_id, user in run.users.items()}
 
     async def test_three_emojis_on_a_post_count_three(self):
         given = await self.react({2: ["🔥", "😂", "👏"]})

@@ -1562,7 +1562,7 @@ class WrappedWithoutTheAuthorTests(unittest.IsolatedAsyncioTestCase):
         guild = types.SimpleNamespace(id=200, get_channel=lambda channel_id: fetched.append(channel_id))
         with unittest.mock.patch.object(hof_wrapped.hall_of_fame_message_repo,
                                         "get_hall_of_fame_messages_for_guild_since_year", lambda *_args: rows):
-            await hof_wrapped.process_hof_messages_from_db(guild, FakeConnection())
+            await hof_wrapped.process_hof_messages_from_db(hof_wrapped.ServerWrapped(200), guild, FakeConnection())
 
         self.assertEqual([], fetched)
 
@@ -1579,9 +1579,10 @@ class WrappedWithoutTheAuthorTests(unittest.IsolatedAsyncioTestCase):
         """
         import hof_wrapped
         deleted, guilds_deleted = [], []
-        with unittest.mock.patch.object(hof_wrapped, "users", users), \
-                unittest.mock.patch.object(hof_wrapped, "authors", set(users) - set(reactors)), \
-                unittest.mock.patch.object(hof_wrapped.hof_wrapped_repo, "find_deleted_for_year",
+        run = hof_wrapped.ServerWrapped(200)
+        run.users = users
+        run.authors = set(users) - set(reactors)
+        with unittest.mock.patch.object(hof_wrapped.hof_wrapped_repo, "find_deleted_for_year",
                                            lambda *_args: set(deleted_data)), \
                 unittest.mock.patch.object(hof_wrapped.hall_of_fame_message_repo, "find_members_for_guild",
                                            lambda *_args: authors), \
@@ -1595,7 +1596,7 @@ class WrappedWithoutTheAuthorTests(unittest.IsolatedAsyncioTestCase):
                                            lambda _connection, guild_id: guilds_deleted.append(guild_id)), \
                 unittest.mock.patch.object(hof_wrapped.hof_wrapped_repo, "delete_hof_wrapped_for_user",
                                            lambda *_args: self.fail("the cleanup reached other servers")):
-            hof_wrapped.forget_members_who_deleted_meanwhile(FakeConnection(), 200)
+            hof_wrapped.forget_members_who_deleted_meanwhile(run, FakeConnection())
         return deleted, guilds_deleted
 
     def test_a_member_who_deleted_while_rows_were_saved_is_deleted_again(self):

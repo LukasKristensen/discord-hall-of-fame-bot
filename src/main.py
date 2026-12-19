@@ -2013,10 +2013,10 @@ async def server_hof_wrapped_command(interaction: discord.Interaction):
             return
         all_users_wrapped = hof_wrapped_repo.get_all_hof_wrapped_for_guild(connection, interaction.guild_id,  version.WRAPPED_YEAR)
     post = await hof_wrapped.fetch_most_reacted_post(interaction.guild, all_users_wrapped)
-    embed = hof_wrapped.create_server_embed(interaction.guild, all_users_wrapped, post,
-                                            server_classes[interaction.guild_id].include_author_in_reaction_calculation)
+    view = hof_wrapped.server_wrapped_view(interaction.guild, all_users_wrapped, post,
+                                           server_classes[interaction.guild_id].include_author_in_reaction_calculation)
     # noinspection PyUnresolvedReferences
-    await interaction.response.send_message(embed=embed, view=commands.build_server_wrapped_view())
+    await interaction.response.send_message(view=view, allowed_mentions=discord.AllowedMentions.none())
 
 
 async def check_if_user_has_manage_server_permission(interaction: discord.Interaction, check_server_set_up: bool = True):
