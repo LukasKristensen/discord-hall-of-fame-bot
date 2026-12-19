@@ -201,8 +201,9 @@ class LinkButtonTests(unittest.IsolatedAsyncioTestCase):
     async def test_vote_offers_only_the_vote_link(self):
         self.assertEqual([(messages.VOTE_BUTTON, messages.VOTE_URL)], link_buttons(commands.build_vote_view()))
 
-    async def test_server_wrapped_asks_for_an_install_then_a_vote(self):
-        self.assertEqual([(messages.INVITE_BUTTON, messages.INVITE_URL), (messages.VOTE_BUTTON, messages.VOTE_URL)],
+    async def test_server_wrapped_asks_for_an_install_a_vote_and_a_review(self):
+        self.assertEqual([(messages.INVITE_BUTTON, messages.INVITE_URL), (messages.VOTE_BUTTON, messages.VOTE_URL),
+                          (messages.REVIEW_BUTTON, messages.REVIEW_URL)],
                          link_buttons(commands.build_server_wrapped_view()))
 
     async def test_buttons_are_links_that_never_expire(self):
@@ -217,7 +218,7 @@ class LinkButtonTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_labels_fit_discords_button_limit(self):
         for label in (messages.INVITE_BUTTON, messages.USER_INSTALL_BUTTON, messages.VOTE_BUTTON,
-                      messages.SUPPORT_SERVER_BUTTON):
+                      messages.REVIEW_BUTTON, messages.SUPPORT_SERVER_BUTTON):
             with self.subTest(label=label):
                 self.assertLessEqual(len(label), 80)
 
@@ -753,6 +754,78 @@ class ServerReactionsReceivedTests(unittest.TestCase):
         self.assertEqual(3, hof_wrapped.reactions_received(member))
         self.assertEqual(0, hof_wrapped.reactions_received({"users_fans": None}))
 
+    def test_reactions_to_own_posts_count_where_the_server_counts_the_authors_own_reaction(self):
+        member = hof_wrapped.User(77)
+        member.usersFans = {77: 5, 88: 2}
+        row = {"user_id": 77, "users_fans": json.dumps({"77": 5, "88": 2})}
+
+        self.assertEqual(2, hof_wrapped.reactions_received(row))
+        self.assertEqual(2, hof_wrapped.reactions_received(member))
+        self.assertEqual(7, hof_wrapped.reactions_received(row, counts_own=True))
+        self.assertEqual(7, hof_wrapped.reactions_received(member, counts_own=True))
+
+
+class ServerReactionsGivenTests(unittest.TestCase):
+    """
+    The reactions a member gave, counted like reactions received: one for each other member's post they reacted to,
+    from whose posts they reacted to, so a member's own posts and extra emojis on one post add nothing
+    """
+
+    def test_a_saved_row_and_a_member_being_made(self):
+        member = hof_wrapped.User(77)
+        member.fanOfUsers = {88: 2, 89: 1}
+        member.reactionCount = 9
+
+        self.assertEqual(3, hof_wrapped.reactions_given({"fan_of_users": json.dumps({"88": 2, "89": 1}),
+                                                         "reaction_count": 9}))
+        self.assertEqual(3, hof_wrapped.reactions_given(member))
+        self.assertEqual(0, hof_wrapped.reactions_given({"fan_of_users": None}))
+
+    def test_reactions_to_own_posts_count_where_the_server_counts_the_authors_own_reaction(self):
+        member = hof_wrapped.User(77)
+        member.fanOfUsers = {77: 5, 88: 2}
+        row = {"user_id": 77, "fan_of_users": json.dumps({"77": 5, "88": 2})}
+
+        self.assertEqual(2, hof_wrapped.reactions_given(row))
+        self.assertEqual(2, hof_wrapped.reactions_given(member))
+        self.assertEqual(7, hof_wrapped.reactions_given(row, counts_own=True))
+        self.assertEqual(7, hof_wrapped.reactions_given(member, counts_own=True))
+
+    def test_the_server_wrapped_follows_the_servers_setting_for_own_reactions(self):
+        rows = [dict(server_wrapped_row(), user_id=77, fan_of_users=json.dumps({"77": 9, "88": 1}),
+                     users_fans=json.dumps({"77": 9, "88": 3})),
+                dict(server_wrapped_row(), user_id=88, fan_of_users=json.dumps({"77": 3}),
+                     users_fans=json.dumps({"77": 1}))]
+
+        def top_fans(embed):
+            return next(field.value for field in embed.fields if field.name.startswith("👥 Top Fans"))
+
+        others_only = hof_wrapped.create_server_embed(wrapped_guild(), rows)
+        self.assertEqual("**<@88>**: 3 reactions\n**<@77>**: 1 reaction", top_fans(others_only))
+        self.assertIn("Total Reactions on HOF Posts: **4**", others_only.description)
+
+        own_included = hof_wrapped.create_server_embed(wrapped_guild(), rows, counts_own=True)
+        self.assertEqual("**<@77>**: 10 reactions\n**<@88>**: 3 reactions", top_fans(own_included))
+        self.assertIn("Total Reactions on HOF Posts: **13**", own_included.description)
+
+    def test_reads_whether_the_server_counts_the_authors_own_reaction(self):
+        """A server counts it unless turned off, as the setting's column defaults to it"""
+        for stored, counts in ((True, True), (None, True), (False, False)):
+            with self.subTest(stored=stored), \
+                    mock.patch.object(hof_wrapped.server_config_repo, "get_parameter_value",
+                                      lambda _connection, _guild, name, value=stored: value):
+                self.assertIs(counts, hof_wrapped.counts_own_reactions(object(), 1))
+
+    def test_the_server_wrappeds_top_fans_by_reactions_given(self):
+        rows = [dict(server_wrapped_row(), user_id=77, reaction_count=50, fan_of_users=json.dumps({"88": 2})),
+                dict(server_wrapped_row(), user_id=88, reaction_count=1, fan_of_users=json.dumps({"77": 4, "89": 1})),
+                dict(server_wrapped_row(), user_id=89, reaction_count=8, fan_of_users="{}")]
+
+        embed = hof_wrapped.create_server_embed(wrapped_guild(), rows)
+
+        fans = next(field.value for field in embed.fields if field.name.startswith("👥 Top Fans"))
+        self.assertEqual("**<@88>**: 5 reactions\n**<@77>**: 2 reactions", fans)
+
 
 class ServerWrappedEmbedTests(unittest.TestCase):
     """The card posted on every board in December, and what /server_hof_wrapped answers with."""
@@ -824,6 +897,13 @@ class ServerWrappedEmbedTests(unittest.TestCase):
         embed = hof_wrapped.create_server_embed(wrapped_guild(), [server_wrapped_row()])
 
         self.assertTrue(any(command_refs.HOF_WRAPPED in field.value for field in embed.fields))
+
+    def test_asks_for_a_review_with_its_link_next_to_the_own_wrapped(self):
+        embed = hof_wrapped.create_server_embed(wrapped_guild(), [server_wrapped_row()])
+
+        own = next(field.value for field in embed.fields if command_refs.HOF_WRAPPED in field.value)
+        self.assertTrue(own.endswith(messages.REVIEW_ASK))
+        self.assertIn(f"({messages.REVIEW_URL})", messages.REVIEW_ASK)
 
     def test_footer_fits_on_one_line(self):
         self.assertLessEqual(len(messages.SERVER_WRAPPED_FOOTER), 60)

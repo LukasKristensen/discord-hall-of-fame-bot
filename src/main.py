@@ -254,8 +254,9 @@ def on_off(value: bool) -> str:
     return "On" if value else "Off"
 
 
-# Settings that change whose numbers count in everyone's totals across servers
-GLOBAL_TOTALS_SETTINGS = {"count_in_global_profiles"}
+# Settings that change everyone's totals across servers: whose numbers count, and whether members' reactions to
+# their own posts count in them
+GLOBAL_TOTALS_SETTINGS = {"count_in_global_profiles", "include_author_in_reaction_calculation"}
 
 
 async def update_setting(interaction: discord.Interaction, parameter: str, value, label: str,
@@ -1978,6 +1979,7 @@ async def open_wrapped(interaction: discord.Interaction):
                 connection, interaction.guild_id, version.WRAPPED_YEAR)
         else:
             totals = hof_wrapped_repo.get_guild_wrapped_totals(connection, interaction.guild_id, version.WRAPPED_YEAR)
+            totals["counts_own_reactions"] = server_classes[interaction.guild_id].include_author_in_reaction_calculation
     if user_wrapped is None:
         # Private, as it is about the member alone and of no use to the rest of the channel
         # noinspection PyUnresolvedReferences
@@ -2011,7 +2013,8 @@ async def server_hof_wrapped_command(interaction: discord.Interaction):
             return
         all_users_wrapped = hof_wrapped_repo.get_all_hof_wrapped_for_guild(connection, interaction.guild_id,  version.WRAPPED_YEAR)
     post = await hof_wrapped.fetch_most_reacted_post(interaction.guild, all_users_wrapped)
-    embed = hof_wrapped.create_server_embed(interaction.guild, all_users_wrapped, post)
+    embed = hof_wrapped.create_server_embed(interaction.guild, all_users_wrapped, post,
+                                            server_classes[interaction.guild_id].include_author_in_reaction_calculation)
     # noinspection PyUnresolvedReferences
     await interaction.response.send_message(embed=embed, view=commands.build_server_wrapped_view())
 

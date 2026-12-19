@@ -2460,7 +2460,7 @@ class SettingsFormTests(CommandTestCase):
         await main.save_settings(interaction, self.chosen(**overrides), list(errors))
         return interaction
 
-    async def test_only_counting_across_servers_forgets_everyones_kept_wrapped_totals(self):
+    async def test_only_settings_that_change_everyones_totals_forget_the_kept_wrapped_totals(self):
         forgotten = []
         self.patch(main.wrapped_card, "forget_global_totals", lambda: forgotten.append(True))
         await self.send(allow_messages_in_hof_channel=not self.server.allow_messages_in_hof_channel)
@@ -2468,6 +2468,9 @@ class SettingsFormTests(CommandTestCase):
 
         await self.send(count_in_global_profiles=not self.server.count_in_global_profiles)
         self.assertEqual([True], forgotten)
+
+        await self.send(include_author_in_reaction_calculation=not self.server.include_author_in_reaction_calculation)
+        self.assertEqual([True, True], forgotten)
 
     async def test_the_form_holds_five_questions_filled_in_with_the_current_settings(self):
         """Discord allows five components in a form, so the whitelist keeps its own commands."""
@@ -2863,12 +2866,13 @@ class WrappedCommandTests(CommandTestCase):
     async def test_shows_the_servers_wrapped(self):
         self.patch(main.hof_wrapped_repo, "check_if_guild_wrapped_data_exists", lambda *_args: True)
         self.patch(main.hof_wrapped_repo, "get_all_hof_wrapped_for_guild", lambda *_args: [])
-        self.patch(main.hof_wrapped, "create_server_embed", lambda guild, rows, post=None: "server embed")
+        self.patch(main.hof_wrapped, "create_server_embed",
+                   lambda guild, rows, post=None, counts_own=False: "server embed")
         interaction = FakeInteraction()
         await main.server_hof_wrapped_command.callback(interaction)
 
         self.assertEqual(["server embed"], interaction.response.messages)
-        self.assertEqual([messages.INVITE_URL, messages.VOTE_URL],
+        self.assertEqual([messages.INVITE_URL, messages.VOTE_URL, messages.REVIEW_URL],
                          [button.url for button in interaction.response.views[0].children])
 
     async def test_says_so_when_the_server_has_no_wrapped(self):

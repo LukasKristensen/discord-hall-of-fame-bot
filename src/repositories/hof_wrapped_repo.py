@@ -202,13 +202,23 @@ def _json_object(column: str) -> str:
     return f"(CASE WHEN hof_wrapped.{column} LIKE '{{%%' THEN hof_wrapped.{column}::jsonb ELSE '{{}}'::jsonb END)"
 
 
+def _reaction_total(column: str) -> str:
+    """
+    A member's reactions received or given in one server, from its Wrapped column listing the members on the other
+    side of them. Their reactions to their own posts count where the server counts the author's own reaction
+    toward its threshold, as the card counts them
+    """
+    return (f"(SELECT SUM(value::numeric) FROM jsonb_each_text({_json_object(column)}) "
+            f"WHERE key <> hof_wrapped.user_id::text "
+            f"OR COALESCE(server_configs.include_author_in_reaction_calculation, TRUE))")
+
+
 # What one Wrapped row adds to each number a member is ranked on, keyed as user_ranks keys the ranks, then the
 # posts and messages behind the fame rate, counted only where the messages were
 GLOBAL_FIELDS = {
     "hallOfFameMessagePosts": "hof_wrapped.hof_message_posts",
-    "usersFans": f"(SELECT SUM(value::numeric) FROM jsonb_each_text({_json_object('users_fans')}))",
-    "fanOfUsers": f"(SELECT SUM(value::numeric) FROM jsonb_each_text({_json_object('fan_of_users')}))",
-    "mostUsedEmojis": f"(SELECT SUM(value::numeric) FROM jsonb_each_text({_json_object('most_used_emojis')}))",
+    "usersFans": _reaction_total("users_fans"),
+    "fanOfUsers": _reaction_total("fan_of_users"),
     "mostUsedChannels": f"(SELECT COUNT(*) FROM jsonb_object_keys({_json_object('most_used_channels')}))",
     "famePosts": "CASE WHEN hof_wrapped.messages_sent IS NOT NULL THEN hof_wrapped.hof_message_posts END",
     "messagesSent": "hof_wrapped.messages_sent",

@@ -652,6 +652,17 @@ class CountInGlobalProfilesCommandTests(CommandTestCase):
         self.assertEqual([True], forgotten)
 
 
+class IncludeAuthorsReactionCommandTests(CommandTestCase):
+    async def test_forgets_everyones_kept_wrapped_totals(self):
+        """Whether members' reactions to their own posts count in the worldwide totals follows this setting"""
+        forgotten = []
+        self.patch(main.wrapped_card, "forget_global_totals", lambda: forgotten.append(True))
+        await main.include_author_own_reaction_in_threshold.callback(FakeInteraction(), False)
+
+        self.assertEqual([(GUILD_ID, "include_author_in_reaction_calculation", False)], self.writes)
+        self.assertEqual([True], forgotten)
+
+
 # When the member made a choice, shown on /my_data as a Discord timestamp
 CHOSEN = datetime.datetime(2026, 10, 21, 12, 0, tzinfo=datetime.timezone.utc)
 CHOSEN_SHOWN = f"<t:{int(CHOSEN.timestamp())}:D>"

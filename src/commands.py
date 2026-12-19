@@ -12,6 +12,7 @@ from translations import messages
 
 INVITE_LINK = (messages.INVITE_BUTTON, messages.INVITE_URL)
 VOTE_LINK = (messages.VOTE_BUTTON, messages.VOTE_URL)
+REVIEW_LINK = (messages.REVIEW_BUTTON, messages.REVIEW_URL)
 SUPPORT_SERVER_LINK = (messages.SUPPORT_SERVER_BUTTON, messages.SUPPORT_SERVER_URL)
 
 
@@ -50,8 +51,9 @@ def build_help_view() -> discord.ui.View:
 
 
 def build_server_wrapped_view() -> discord.ui.View:
-    # Wrapped week is when the most members see the bot at once, so the post asks for an install and a vote
-    return build_link_buttons(INVITE_LINK, VOTE_LINK)
+    # Wrapped week is when the most members see the bot at once, so the post asks for an install, a vote and a
+    # review
+    return build_link_buttons(INVITE_LINK, VOTE_LINK, REVIEW_LINK)
 
 
 CHECK_SETUP_CUSTOM_ID = "hof:check_setup"

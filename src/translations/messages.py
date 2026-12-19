@@ -26,11 +26,19 @@ INVITE_URL = ("https://discord.com/oauth2/authorize?client_id=117704167335266307
 USER_INSTALL_URL = ("https://discord.com/oauth2/authorize?client_id=1177041673352663070"
                     "&integration_type=1&scope=applications.commands")
 VOTE_URL = "https://top.gg/bot/1177041673352663070/vote"
+# The bot's page on top.gg, where its reviews are written
+REVIEW_URL = "https://top.gg/bot/1177041673352663070"
 SUPPORT_SERVER_URL = "https://discord.gg/r98WC5GHcn"
 SOURCE_URL = "https://github.com/LukasKristensen/discord-hall-of-fame-bot"
 INVITE_BUTTON = "Add to a server"
 USER_INSTALL_BUTTON = "Add to your account"
 VOTE_BUTTON = "Vote on top.gg"
+REVIEW_BUTTON = "Leave a review"
+# Wrapped is when members are most pleased with the bot, so both Wrapped posts ask for a review. Only an ask:
+# top.gg allows nothing in return for one
+REVIEW_ASK = ("Hall of Fame is free, and built and run as a hobby. Enjoying it? "
+              f"[A review on top.gg]({REVIEW_URL}) helps other servers find it.")
+WRAPPED_REVIEW_ASK = f"-# {REVIEW_ASK}"
 SUPPORT_SERVER_BUTTON = "Support server"
 # Footer on every Hall of Fame post: the brand only, since the board is the server's showcase and an ask on
 # every post would read as an ad. The ask goes on replies a member asked for instead
@@ -477,8 +485,7 @@ WRAPPED_WALK_BEST = "### Brightest moment\n**{reactions}**"
 WRAPPED_WALK_BEST_SPEED = "on the board in {time}"
 # The ranks Wrapped keeps, by their key in user_ranks, in the order the card lists them
 WRAPPED_RANK_LABELS = {"hallOfFameMessagePosts": "posts", "usersFans": "received",
-                       "fanOfUsers": "given", "mostUsedEmojis": "emojis",
-                       "mostUsedChannels": "channels"}
+                       "fanOfUsers": "given", "mostUsedChannels": "channels"}
 WRAPPED_SQUARES_TITLE = "### {member}'s {year}, one square per day"
 WRAPPED_SQUARES_LEGEND = "-# · none   ▒ one   ▓ two   █ three or more posts featured that day"
 WRAPPED_SQUARES_STREAK = "**Longest run** · {days} in a row"
