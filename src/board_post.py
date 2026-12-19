@@ -46,6 +46,10 @@ post_text_budget = 4000
 post_quote_limit = 200
 # A message that is nothing but a link
 BARE_LINK = re.compile(r"^<?https?://\S+>?$")
+# A spoiler, ||like this||, which may run over several lines
+SPOILER_SPAN = re.compile(r"\|\|(.+?)\|\|", re.DOTALL)
+# A link as written in a message, up to a space, a spoiler's bars or the brackets that keep it from previewing
+WRITTEN_LINK = re.compile(r"https?://[^\s|<>]+")
 # Link previews Discord shows in place of their link when the link is the whole message: a picture, a GIF,
 # or a link straight to a video file, which preview_media names video_file
 PREVIEWS_REPLACING_LINK = ("image", "gifv", "video_file")
@@ -313,13 +317,41 @@ def gif_url(video_url: str) -> str:
     return f"{match.group(1)}AAAAC/{match.group(2)}.gif"
 
 
+def written_links(content: str) -> dict[str, bool]:
+    """
+    Every link written in a message's text, and whether any time it is written sits inside a spoiler. Discord
+    hides the preview of a link written ||like this|| behind the same spoiler
+    """
+    content = content or ""
+    spoilered = [span.span(1) for span in SPOILER_SPAN.finditer(content)]
+    links = {}
+    for match in WRITTEN_LINK.finditer(content):
+        inside = any(start <= match.start() and match.end() <= end for start, end in spoilered)
+        links[match.group()] = links.get(match.group(), False) or inside
+    return links
+
+
+def preview_is_spoiler(message_embed, links: dict[str, bool]) -> bool:
+    """
+    Whether a link preview is hidden behind a spoiler, as its link is in the message. The preview's url is the
+    link as written. Where Discord gives it another way, such as with a slash added at the end or as the page's
+    own link, it is matched to no written link, and the preview is covered if any link in the message is
+    """
+    url = getattr(message_embed, "url", None) or ""
+    for written, inside in links.items():
+        if url == written or url.rstrip("/") == written.rstrip("/"):
+            return inside
+    return any(links.values())
+
+
 def preview_media(source):
     """
     Every picture, GIF and playable video among a message's link previews, in order and without repeats. A
     link may preview as several embeds, such as a post with four images, and a message may hold several links
-    :return: The links, and the type of each preview they come from
+    :return: The links, the type of each preview they come from, and whether each is behind a spoiler
     """
-    links, kinds = [], []
+    links, kinds, spoilers = [], [], []
+    written = written_links(getattr(source, "content", None))
     for message_embed in source.embeds:
         video_url = getattr(getattr(message_embed, "video", None), "url", None)
         image_url = getattr(getattr(message_embed, "image", None), "url", None)
@@ -337,7 +369,8 @@ def preview_media(source):
         if link and link not in links:
             links.append(link)
             kinds.append(kind)
-    return links, kinds
+            spoilers.append(preview_is_spoiler(message_embed, written))
+    return links, kinds, spoilers
 
 
 def message_media(source):
@@ -355,8 +388,8 @@ def message_media(source):
             unshown_stickers.append(discord.utils.escape_markdown(sticker.name))
         else:
             items.append(discord.MediaGalleryItem(ascii_url(sticker.url)))
-    links, kinds = preview_media(source)
-    items.extend(discord.MediaGalleryItem(ascii_url(link)) for link in links)
+    links, kinds, spoilers = preview_media(source)
+    items.extend(discord.MediaGalleryItem(ascii_url(link), spoiler=spoiler) for link, spoiler in zip(links, spoilers))
     link_replaces_text = bool(links) and all(kind in PREVIEWS_REPLACING_LINK for kind in kinds) \
         and bool(BARE_LINK.match((source.content or "").strip()))
     return items, unshown_stickers, link_replaces_text
@@ -374,7 +407,7 @@ def quote_placeholder(source, poll) -> str:
         return messages.POST_QUOTE_FILE.format(name=discord.utils.escape_markdown(attachment.filename))
     if getattr(source, "stickers", None):
         return messages.POST_STICKER.format(name=discord.utils.escape_markdown(source.stickers[0].name))
-    links, kinds = preview_media(source)
+    links, kinds, _spoilers = preview_media(source)
     if links:
         return {"gifv": messages.POST_QUOTE_GIF, "video": messages.POST_QUOTE_VIDEO,
                 "video_file": messages.POST_QUOTE_VIDEO}.get(kinds[0], messages.POST_QUOTE_IMAGE)

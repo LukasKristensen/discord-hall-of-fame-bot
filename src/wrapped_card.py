@@ -22,7 +22,6 @@ import calendar
 import datetime
 import json
 import math
-import re
 import statistics
 import threading
 import time
@@ -427,10 +426,6 @@ def best_post_link(summary: Summary) -> str | None:
     return post_link(summary.guild_id, summary.best_post_channel_id, summary.best_post_message_id)
 
 
-# A link written inside a spoiler, ||like this||, whose preview Discord hides behind the spoiler too
-SPOILERED_LINK = re.compile(r"\|\|[^|]*https?://[^|]*\|\|")
-
-
 def best_post_shown(message) -> tuple[discord.MediaGalleryItem, bool] | None:
     """
     The first picture or video of the best post, and whether it is a video. Taken as a board post takes it: from
@@ -451,10 +446,9 @@ def best_post_shown(message) -> tuple[discord.MediaGalleryItem, bool] | None:
         # Animated Lottie stickers are JSON, which a gallery cannot show
         if getattr(sticker, "format", None) != discord.StickerFormatType.lottie:
             return discord.MediaGalleryItem(board_post.ascii_url(sticker.url)), False
-    links, _kinds = board_post.preview_media(message)
+    links, _kinds, spoilers = board_post.preview_media(message)
     if links:
-        spoiler = bool(SPOILERED_LINK.search(getattr(message, "content", None) or ""))
-        return (discord.MediaGalleryItem(board_post.ascii_url(links[0]), spoiler=spoiler),
+        return (discord.MediaGalleryItem(board_post.ascii_url(links[0]), spoiler=spoilers[0]),
                 board_post.has_extension(links[0], board_post.VIDEO_EXTENSIONS))
     return None
 
