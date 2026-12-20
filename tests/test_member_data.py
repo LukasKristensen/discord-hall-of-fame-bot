@@ -1572,7 +1572,8 @@ class WrappedWithoutTheAuthorTests(unittest.IsolatedAsyncioTestCase):
         member.credited_posts = list(credited_posts)
         return member
 
-    def forget(self, users, authors, current_authors=None, server_exists=True, reactors=(), deleted_data=()):
+    def forget(self, users, authors, current_authors=None, server_exists=True, reactors=(), deleted_data=(),
+               connection=None):
         """
         Run Wrapped's cleanup and return what it deleted, by member and by whole server. Every member in users had
         a post when Wrapped started, except the reactors
@@ -1596,8 +1597,18 @@ class WrappedWithoutTheAuthorTests(unittest.IsolatedAsyncioTestCase):
                                            lambda _connection, guild_id, **_kwargs: guilds_deleted.append(guild_id)), \
                 unittest.mock.patch.object(hof_wrapped.hof_wrapped_repo, "delete_hof_wrapped_for_user",
                                            lambda *_args: self.fail("the cleanup reached other servers")):
-            hof_wrapped.forget_members_who_deleted_meanwhile(run, FakeConnection())
+            hof_wrapped.forget_members_who_deleted_meanwhile(run, connection or FakeConnection())
         return deleted, guilds_deleted
+
+    def test_each_members_cleanup_is_committed_on_its_own(self):
+        """So the fan lists lock, which the bot's opt-out and data deletion wait for, is held for one member at a time"""
+        connection = FakeConnection()
+        deleted, _ = self.forget({77: self.wrapped_member(77), 88: self.wrapped_member(88),
+                                  99: self.wrapped_member(99)}, authors=[99], deleted_data=[77, 88],
+                                 connection=connection)
+
+        self.assertEqual({77, 88}, {user_id for user_id, _ in deleted})
+        self.assertEqual(2, connection.commits)
 
     def test_a_member_who_deleted_while_rows_were_saved_is_deleted_again(self):
         """Reading a server's posts takes a while, so a deletion meanwhile would otherwise be undone by its rows."""

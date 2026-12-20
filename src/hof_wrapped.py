@@ -654,16 +654,19 @@ def forget_members_who_deleted_meanwhile(run: ServerWrapped, connection):
     :param connection: The database connection
     """
     users, guild_id = run.users, run.guild_id
-    with transaction(connection):
-        if not server_config_repo.check_if_guild_exists(connection, guild_id):
-            # The bot was removed while the rows were saved, after the server's data was deleted, so the rows
-            # saved since are this server's alone and go the same way
+    if not server_config_repo.check_if_guild_exists(connection, guild_id):
+        # The bot was removed while the rows were saved, after the server's data was deleted, so the rows
+        # saved since are this server's alone and go the same way
+        with transaction(connection):
             hof_wrapped_repo.delete_hof_wrapped_for_guild(connection, guild_id, commit=False)
-            return
-        # A member with a post is found by their posts' author changing, and anyone by the record of their deletion
-        deleted = ((set(users) & run.authors) - members_still_credited(run, connection)) | (
-            set(users) & hof_wrapped_repo.find_deleted_for_year(connection, version.WRAPPED_YEAR))
-        for user_id in deleted:
+        return
+    # A member with a post is found by their posts' author changing, and anyone by the record of their deletion
+    deleted = ((set(users) & run.authors) - members_still_credited(run, connection)) | (
+        set(users) & hof_wrapped_repo.find_deleted_for_year(connection, version.WRAPPED_YEAR))
+    # One transaction for each member, so the fan lists lock, which the bot's opt-out and data deletion wait for,
+    # is held for one member's cleanup at a time
+    for user_id in deleted:
+        with transaction(connection):
             hof_wrapped_repo.delete_hof_wrapped_for_user_in_guild(connection, user_id, guild_id,
                                                                   version.WRAPPED_YEAR, commit=False)
 
