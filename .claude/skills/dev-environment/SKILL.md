@@ -91,23 +91,28 @@ Output goes to `graphs/<UTC timestamp>/`, with a CSV next to each chart.
      /c/Windows/System32/OpenSSH/ssh.exe -N -o BatchMode=yes -o ExitOnForwardFailure=yes -L 15432:localhost:5432 zenix
      ```
   2. Run the report pointed at the tunnel. `environment.py` leaves a variable that is already set
-     alone, so `POSTGRES_HOST` is overridden for the one run without touching `.env`. The connection
-     settings carry no port, so libpq takes it from `PGPORT`:
+     alone, so the command overrides `.env` for the one run without touching it: `DEV_TEST=False`
+     selects the production settings even when `.env` has `DEV_TEST=True` (which would otherwise
+     read the `*_LOCAL` variables and ignore `POSTGRES_HOST`), and `POSTGRES_HOST=localhost` points
+     them at the tunnel. The connection settings carry no port, so libpq takes it from `PGPORT`:
      ```bash
      cd src
-     POSTGRES_HOST=localhost PGPORT=15432 /c/Users/lukas/.conda/envs/hof313/python.exe server_stats.py
+     DEV_TEST=False POSTGRES_HOST=localhost PGPORT=15432 /c/Users/lukas/.conda/envs/hof313/python.exe server_stats.py
      ```
   3. Stop the tunnel when the report is done (TaskStop on its task id).
 - **When the report cannot connect**, check the tunnel's output first:
-  - It exited with `Permission denied (publickey)`: it was started with Git Bash's `ssh`. Use the
-    Windows `ssh.exe` above.
+  - It exited with `Permission denied (publickey)`: key authentication failed. Check both causes: the
+    tunnel was started with the Windows `ssh.exe` above rather than Git Bash's `ssh`, and the Windows
+    SSH agent is running and holds the key configured for `zenix` (`ssh-add.exe -l` lists the keys
+    it holds; compare with the `IdentityFile` in `~/.ssh/config`). If the agent holds no key, ask the
+    user to add it; it needs their passphrase.
   - It exited with `cannot listen to port: 15432`: something else holds that port. Pick another one
     for both `-L` and `PGPORT`.
   - It timed out: the Pi is off or unreachable. Say so, and do not guess another device's IP as the
     replacement.
-  - It is running, but the report connects to the wrong database or is refused: `PGPORT` or
-    `POSTGRES_HOST` is missing from the command, so the report went to port 5432 on this PC or to the
-    Pi's address, which is closed to the network.
+  - It is running, but the report connects to the wrong database or is refused: `DEV_TEST=False`,
+    `POSTGRES_HOST` or `PGPORT` is missing from the command, so the report used the local settings,
+    went to port 5432 on this PC, or went to the Pi's address, which is closed to the network.
 - **A chart that looks too uniform** (a cohort column always 100%, a flat line) is usually a
   measuring-point bug in `stats/metrics.py`, not real data. Check when each value is sampled. The maths
   lives in `stats/metrics.py` without plotting imports, so it is covered by
