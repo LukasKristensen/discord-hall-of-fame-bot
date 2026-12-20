@@ -652,7 +652,7 @@ class OptOutGuardPerMethodTests(MemberDataDeletionTestCase):
     COVERS = {
         ("hall_of_fame_message_repo", "insert_hall_of_fame_message"),
         ("hall_of_fame_message_repo", "remove_author"),
-        ("hof_wrapped_repo", "insert_hof_wrapped"),
+        ("hof_wrapped_repo", "insert_hof_wrapped_rows"),
         ("hof_wrapped_repo", "remove_from_fan_lists"),
         ("hof_wrapped_repo", "delete_hof_wrapped_for_user_in_guild"),
         ("server_user_repo", "rebuild_user_stats_for_guild"),
@@ -734,7 +734,23 @@ class OptOutGuardPerMethodTests(MemberDataDeletionTestCase):
         _reactions, _fan_of_users, users_fans = self.wrapped_row(SHARED, OTHER, year=2026)
         self.assertNotIn(str(FAN), json.loads(users_fans))
 
-    # insert_hof_wrapped
+    # insert_hof_wrapped_rows, which insert_hof_wrapped saves one row through
+
+    def test_saving_a_servers_rows_together_leaves_out_only_the_opted_out_member(self):
+        """Every row is checked on its own, though they are written in one statement"""
+        fans = json.dumps({str(NOBODY): 3, str(FAN): 1})
+        rows = [{"guild_id": SHARED, "user_id": user_id, "year": 2026, "reaction_count": 1, "hof_message_posts": 1,
+                 "most_used_channels": "{}", "most_used_emojis": "{}", "most_reacted_post_message_id": None,
+                 "most_reacted_post_channel_id": None, "most_reacted_post_reaction_count": 0,
+                 "fan_of_users": fans, "users_fans": fans, "user_ranks": "{}", "messages_sent": None}
+                for user_id in (NOBODY, OTHER, FAN)]
+        hof_wrapped_repo.insert_hof_wrapped_rows(self.connection, rows)
+
+        self.assertIsNone(self.wrapped_row(SHARED, NOBODY, year=2026))
+        for user_id in (OTHER, FAN):
+            _reactions, fan_of_users, users_fans = self.wrapped_row(SHARED, user_id, year=2026)
+            self.assertEqual({str(FAN): 1}, json.loads(fan_of_users))
+            self.assertEqual({str(FAN): 1}, json.loads(users_fans))
 
     def test_saving_a_wrapped_for_an_opted_out_member_saves_nothing(self):
         self.save_wrapped(SHARED, NOBODY, {})

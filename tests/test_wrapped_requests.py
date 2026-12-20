@@ -335,27 +335,27 @@ class SaveServerWrappedTests(unittest.TestCase):
     def users(self, *user_ids):
         return [hof_wrapped.User(user_id) for user_id in user_ids]
 
-    def test_every_member_is_saved_in_one_transaction(self):
+    def test_every_member_is_saved_in_one_statement(self):
+        """So the fan lists lock, which the bot's opt-out and data deletion wait for, is held for one statement"""
         connection = mock.Mock(autocommit=True)
-        saved = []
+        calls = []
 
-        def insert(_connection, **row):
-            saved.append((row["user_id"], row["commit"]))
+        def insert(_connection, rows, commit=True):
+            calls.append(([row["user_id"] for row in rows], commit))
 
-        with mock.patch.object(hof_wrapped.hof_wrapped_repo, "insert_hof_wrapped", insert):
+        with mock.patch.object(hof_wrapped.hof_wrapped_repo, "insert_hof_wrapped_rows", insert):
             hof_wrapped.save_server_wrapped(connection, 1, self.users(10, 20, 30), 2026, {})
 
-        self.assertEqual([(10, False), (20, False), (30, False)], saved)
+        self.assertEqual([([10, 20, 30], False)], calls)
         connection.commit.assert_called_once()
 
-    def test_a_failure_part_way_saves_none_of_the_server(self):
+    def test_a_failure_saves_none_of_the_server(self):
         connection = mock.Mock(autocommit=True)
 
-        def insert(_connection, **row):
-            if row["user_id"] == 20:
-                raise hof_wrapped.psycopg2.OperationalError("server closed the connection unexpectedly")
+        def insert(_connection, _rows, commit=True):
+            raise hof_wrapped.psycopg2.OperationalError("server closed the connection unexpectedly")
 
-        with mock.patch.object(hof_wrapped.hof_wrapped_repo, "insert_hof_wrapped", insert):
+        with mock.patch.object(hof_wrapped.hof_wrapped_repo, "insert_hof_wrapped_rows", insert):
             with self.assertRaises(hof_wrapped.psycopg2.OperationalError):
                 hof_wrapped.save_server_wrapped(connection, 1, self.users(10, 20, 30), 2026, {})
 

@@ -6,6 +6,7 @@ progress table is what lets it be resumed rather than started again, and both ta
 year so that one year's run cannot overwrite another's.
 """
 
+import json
 import unittest
 
 from repositories import hof_wrapped_guild_status_repo, hof_wrapped_repo
@@ -236,7 +237,24 @@ class InsertHofWrappedTests(unittest.TestCase):
         connection = FakeConnection()
         hof_wrapped_repo.insert_hof_wrapped(connection, **insert_arguments())
 
-        self.assertEqual(insert_arguments(), connection.parameters[1])
+        self.assertEqual([insert_arguments()], json.loads(connection.parameters[1]["rows"]))
+
+    def test_a_servers_members_are_written_in_one_statement(self):
+        """The fan lists lock is held for one statement, however many members the server has"""
+        connection = FakeConnection()
+        rows = [insert_arguments(user_id=user_id) for user_id in (77, 78, 79)]
+        hof_wrapped_repo.insert_hof_wrapped_rows(connection, rows, commit=False)
+
+        self.assertEqual(2, len(connection.queries))
+        self.assertIn("pg_advisory_xact_lock", connection.queries[0])
+        self.assertEqual([77, 78, 79], [row["user_id"] for row in json.loads(connection.parameters[1]["rows"])])
+        self.assertEqual(0, connection.commits)
+
+    def test_nothing_to_save_takes_no_lock(self):
+        connection = FakeConnection()
+        hof_wrapped_repo.insert_hof_wrapped_rows(connection, [])
+
+        self.assertEqual([], connection.queries)
 
     def test_takes_the_fan_lists_lock_first(self):
         """So an opt-out committing meanwhile is seen, and its cleanup cannot be overwritten."""
@@ -251,7 +269,8 @@ class InsertHofWrappedTests(unittest.TestCase):
         connection = FakeConnection()
         hof_wrapped_repo.insert_hof_wrapped(connection, **insert_arguments())
 
-        self.assertEqual(3, connection.queries[1].count("%(user_id)s"))
+        self.assertEqual(2, connection.queries[1].count("user_id = v.user_id"))
+        self.assertIn("SELECT v.guild_id, v.user_id", connection.queries[1])
 
     def test_replaces_a_wrapped_that_was_generated_before(self):
         """Generation can be run again for a year, and must not leave two rows for one member."""

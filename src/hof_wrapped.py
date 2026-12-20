@@ -489,32 +489,33 @@ def transaction(connection):
 
 def save_server_wrapped(connection, guild_id, users, year, rankings: dict = None):
     """
-    Save every member's Wrapped for a server, on the server's own connection and in one transaction, so a server is
-    saved whole or not at all and a member's card never compares them with a server saved halfway. Each row takes
-    the fan lists lock, which is held until the commit, so the rows are written without waiting on Discord
+    Save every member's Wrapped for a server, on the server's own connection and in one statement, so a server is
+    saved whole or not at all and a member's card never compares them with a server saved halfway. The rows are
+    made ready first, so the fan lists lock, which the bot's opt-out and data deletion wait for, is held only for
+    the statement that writes them
     """
+    rows = []
+    for user in users:
+        user_ranks = get_user_rank(rankings, user) if rankings is not None else {}
+        post = user.mostReactedPost["post"]
+        rows.append({
+            "guild_id": guild_id,
+            "user_id": user.id,
+            "year": year,
+            "reaction_count": user.reactionCount,
+            "hof_message_posts": user.hallOfFameMessagePosts,
+            "most_used_channels": json.dumps(user.mostUsedChannels),
+            "most_used_emojis": json.dumps({str(k): v for k, v in user.mostUsedEmojis.items()}),
+            "most_reacted_post_message_id": post.id if post and hasattr(post, 'id') else None,
+            "most_reacted_post_channel_id": post.channel.id if post and hasattr(post, 'channel') else None,
+            "most_reacted_post_reaction_count": user.mostReactedPost["reaction_count"],
+            "fan_of_users": json.dumps(user.fanOfUsers),
+            "users_fans": json.dumps(user.usersFans),
+            "user_ranks": json.dumps(user_ranks),
+            "messages_sent": user.messagesSent,
+        })
     with transaction(connection):
-        for user in users:
-            user_ranks = get_user_rank(rankings, user) if rankings is not None else {}
-            post = user.mostReactedPost["post"]
-            hof_wrapped_repo.insert_hof_wrapped(
-                connection,
-                guild_id=guild_id,
-                user_id=user.id,
-                year=year,
-                reaction_count=user.reactionCount,
-                hof_message_posts=user.hallOfFameMessagePosts,
-                most_used_channels=json.dumps(user.mostUsedChannels),
-                most_used_emojis=json.dumps({str(k): v for k, v in user.mostUsedEmojis.items()}),
-                most_reacted_post_message_id=(post.id if post and hasattr(post, 'id') else None),
-                most_reacted_post_channel_id=(post.channel.id if post and hasattr(post, 'channel') else None),
-                most_reacted_post_reaction_count=user.mostReactedPost["reaction_count"],
-                fan_of_users=json.dumps(user.fanOfUsers),
-                users_fans=json.dumps(user.usersFans),
-                user_ranks=json.dumps(user_ranks),
-                messages_sent=user.messagesSent,
-                commit=False
-            )
+        hof_wrapped_repo.insert_hof_wrapped_rows(connection, rows, commit=False)
 
 
 async def main(guild_id: int, bot: discord.Client, connection) -> int:

@@ -389,22 +389,21 @@ class WrappedGenerationTests(WrappedTestCase):
     async def test_a_member_who_deletes_just_after_the_save_keeps_no_row_and_leaves_every_fan_list(self):
         await self.keeps_no_row_and_leaves_every_fan_list(after=True)
 
-    async def test_a_server_that_fails_part_way_through_saving_keeps_none_of_its_rows(self):
+    async def test_a_server_that_fails_before_its_save_commits_keeps_none_of_its_rows(self):
         """A server is saved whole or not at all, so the next run makes it again rather than finishing it"""
-        insert = hof_wrapped_repo.insert_hof_wrapped
-        saved = []
+        insert = hof_wrapped_repo.insert_hof_wrapped_rows
+        written = []
 
-        def insert_until_the_database_goes(connection, **row):
-            if saved:
-                raise psycopg2.OperationalError("server closed the connection unexpectedly")
-            insert(connection, **row)
-            saved.append(row["user_id"])
+        def write_then_lose_the_database(connection, rows, commit=True):
+            insert(connection, rows, commit)
+            written.extend(row["user_id"] for row in rows)
+            raise psycopg2.OperationalError("server closed the connection unexpectedly")
 
-        with mock.patch.object(hof_wrapped.hof_wrapped_repo, "insert_hof_wrapped", insert_until_the_database_goes):
+        with mock.patch.object(hof_wrapped.hof_wrapped_repo, "insert_hof_wrapped_rows", write_then_lose_the_database):
             with self.assertRaises(psycopg2.OperationalError):
                 await self.generate(FIRST)
 
-        self.assertEqual(1, len(saved))
+        self.assertEqual(3, len(written))
         self.assertEqual([], hof_wrapped_repo.get_all_hof_wrapped_for_guild(self.connection, FIRST,
                                                                              version.WRAPPED_YEAR))
 

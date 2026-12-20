@@ -107,7 +107,7 @@ class OptOutWriteGuardTests(unittest.TestCase):
         # Only ever replaces a member's ID with 0
         ("hall_of_fame_message_repo", "remove_author"),
         # Saves nothing for an opted-out member and strips them from the fan lists, in the same statement
-        ("hof_wrapped_repo", "insert_hof_wrapped"),
+        ("hof_wrapped_repo", "insert_hof_wrapped_rows"),
         # Only ever removes a member's ID from fan lists
         ("hof_wrapped_repo", "remove_from_fan_lists"),
         # Only ever removes one member's own row and their ID from one guild's fan lists, for Wrapped's
