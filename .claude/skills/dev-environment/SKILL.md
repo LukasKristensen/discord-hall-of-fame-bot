@@ -73,7 +73,6 @@ Run from `src/`. It needs `matplotlib` and `numpy`, which are deliberately not i
 ```bash
 cd src
 /c/Users/lukas/.conda/envs/hof313/python.exe server_stats.py --synthetic   # no database, seeded production-scale data
-/c/Users/lukas/.conda/envs/hof313/python.exe server_stats.py               # live data
 ```
 
 Output goes to `graphs/<UTC timestamp>/`, with a CSV next to each chart.
@@ -81,13 +80,39 @@ Output goes to `graphs/<UTC timestamp>/`, with a CSV next to each chart.
 - **Which database** follows `DEV_TEST` in `.env`, like the bot: `DEV_TEST=True` reads the `*_LOCAL`
   variables. Reporting on the live fleet means running without `DEV_TEST`. Do not print or echo
   `.env` values.
-- **Connection timeout** (not an authentication error) means the database host is unreachable. The
-  database runs on a Raspberry Pi on the user's LAN. Check reachability before touching code:
-  ```bash
-  powershell -Command "Test-NetConnection <POSTGRES_HOST> -Port 5432"
-  ```
-  If it fails, the Pi is off or its IP changed (DHCP). Say so, and do not guess another device's IP as
-  the replacement.
+- **Live data goes through an SSH tunnel.** The live database runs on the Raspberry Pi and accepts
+  connections only from the Pi itself, so the report reaches it through a tunnel from this PC's port
+  15432 to the Pi's 5432. Port 5432 on this PC belongs to the local development database (the
+  `postgresql-x64-19` service), so the tunnel uses another one. Use Windows' own `ssh.exe`: the Pi
+  accepts key logins only, and the key is held by the Windows SSH agent, which Git Bash's `ssh` cannot
+  use. `zenix` is the Pi's host alias in `~/.ssh/config`.
+  1. Start the tunnel in the background (`run_in_background`) and leave it running for the report:
+     ```bash
+     /c/Windows/System32/OpenSSH/ssh.exe -N -o BatchMode=yes -o ExitOnForwardFailure=yes -L 15432:localhost:5432 zenix
+     ```
+  2. Run the report pointed at the tunnel. `environment.py` leaves a variable that is already set
+     alone, so the command overrides `.env` for the one run without touching it: `DEV_TEST=False`
+     selects the production settings even when `.env` has `DEV_TEST=True` (which would otherwise
+     read the `*_LOCAL` variables and ignore `POSTGRES_HOST`), and `POSTGRES_HOST=localhost` points
+     them at the tunnel. The connection settings carry no port, so libpq takes it from `PGPORT`:
+     ```bash
+     cd src
+     DEV_TEST=False POSTGRES_HOST=localhost PGPORT=15432 /c/Users/lukas/.conda/envs/hof313/python.exe server_stats.py
+     ```
+  3. Stop the tunnel when the report is done (TaskStop on its task id).
+- **When the report cannot connect**, check the tunnel's output first:
+  - It exited with `Permission denied (publickey)`: key authentication failed. Check both causes: the
+    tunnel was started with the Windows `ssh.exe` above rather than Git Bash's `ssh`, and the Windows
+    SSH agent is running and holds the key configured for `zenix` (`ssh-add.exe -l` lists the keys
+    it holds; compare with the `IdentityFile` in `~/.ssh/config`). If the agent holds no key, ask the
+    user to add it; it needs their passphrase.
+  - It exited with `cannot listen to port: 15432`: something else holds that port. Pick another one
+    for both `-L` and `PGPORT`.
+  - It timed out: the Pi is off or unreachable. Say so, and do not guess another device's IP as the
+    replacement.
+  - It is running, but the report connects to the wrong database or is refused: `DEV_TEST=False`,
+    `POSTGRES_HOST` or `PGPORT` is missing from the command, so the report used the local settings,
+    went to port 5432 on this PC, or went to the Pi's address, which is closed to the network.
 - **A chart that looks too uniform** (a cohort column always 100%, a flat line) is usually a
   measuring-point bug in `stats/metrics.py`, not real data. Check when each value is sampled. The maths
   lives in `stats/metrics.py` without plotting imports, so it is covered by
