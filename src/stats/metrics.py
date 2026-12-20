@@ -442,20 +442,24 @@ def build_lifespans(events, servers=None) -> list:
     return lifespans
 
 
-def departures_tracked_from(events) -> datetime | None:
+def departures_tracked_from(events, now: datetime) -> datetime:
     """When the lifecycle log began recording departures: its first LEAVE.
 
     Joins have a fallback in ``server_configs.joined_date``, but departures do
     not: leaving deletes the config row, so before the first recorded LEAVE a
     departed guild is simply missing. A stray JOIN from before then does not
     move this earlier, as it says nothing about who left in the meantime.
+
+    A log with no LEAVE, or no log at all (the lifecycle table is optional),
+    establishes no start, so tracking counts as starting ``now`` and every
+    figure that counts departures is unknown rather than read as none.
     """
     leaves = [
         as_utc(occurred_at)
         for _guild_id, event_type, occurred_at in events
         if str(event_type).upper() == "LEAVE" and is_real_timestamp(occurred_at)
     ]
-    return min(leaves) if leaves else None
+    return min(leaves) if leaves else as_utc(now)
 
 
 def first_complete_month(tracked_from) -> date | None:
@@ -525,10 +529,22 @@ def lifecycle_by_month(lifespans, now: datetime, first_tracked_month: date | Non
     return rows
 
 
-def recent_churn(rows, months: int = 6) -> float:
-    """Mean monthly churn over the last ``months`` months whose departures were recorded."""
-    rates = [row["churn_rate"] for row in rows if row["churn_rate"] is not None]
-    return mean(rates[-months:]) if rates else 0.0
+def recent_churn(rows, months: int = 6) -> tuple[float | None, int]:
+    """Mean monthly churn over the last ``months`` months whose departures were recorded.
+
+    Returns the mean and how many months it covers, which is fewer than
+    ``months`` when fewer were recorded. With none recorded the mean is None,
+    since churn is then unknown rather than 0%.
+    """
+    rates = [row["churn_rate"] for row in rows if row["churn_rate"] is not None][-months:]
+    return (mean(rates) if rates else None), len(rates)
+
+
+def churn_average_label(months: int) -> str:
+    """What a churn average covers, by the months it was taken over."""
+    if months == 0:
+        return "no month with recorded uninstalls yet"
+    return f"{months} month average"
 
 
 def monthly_post_summary(monthly_guild_posts) -> list:
@@ -934,7 +950,11 @@ def headline_kpis(dataset) -> list:
 
     lifecycle = lifecycle_by_month(dataset.lifespans, now, dataset.first_tracked_month)
     last_month = lifecycle[-1] if lifecycle else None
-    churn = recent_churn(lifecycle)
+    churn, churn_months = recent_churn(lifecycle)
+    if last_month is None or last_month["left"] is None:
+        left_note = "uninstalls last month not recorded"
+    else:
+        left_note = f"{last_month['left']} left last month"
 
     monthly = monthly_post_summary(dataset.monthly_guild_posts)
     latest = monthly[-1] if monthly else None
@@ -956,7 +976,7 @@ def headline_kpis(dataset) -> list:
         {"label": "Median posts per active server", "value": latest["median_per_server"] if latest else 0.0,
          "format": "float", "note": "in the most recent month"},
         {"label": "Monthly churn", "value": churn, "format": "pct",
-         "note": f"6 month average, {(last_month['left'] if last_month else None) or 0} left last month"},
+         "note": f"{churn_average_label(churn_months)}, {left_note}"},
         {"label": "Median tenure", "value": percentile(tenures, 50) / DAYS_PER_MONTH, "format": "float",
          "note": "months since install"},
     ]

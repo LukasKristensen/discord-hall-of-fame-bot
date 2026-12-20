@@ -170,6 +170,9 @@ def render_kpi_board(out_dir, dataset):
 
 
 def format_kpi(kpi):
+    # A figure the data cannot establish, such as churn before any uninstall was recorded
+    if kpi["value"] is None:
+        return "unknown"
     if kpi["format"] == "pct":
         return f"{kpi['value']:,.1f}%"
     if kpi["format"] == "float":

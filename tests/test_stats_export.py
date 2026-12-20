@@ -38,6 +38,15 @@ class CreateOutputDirTests(unittest.TestCase):
 
 
 @unittest.skipUnless(HAS_PLOTTING, "the report needs matplotlib and numpy")
+class FormatKpiTests(unittest.TestCase):
+    def test_a_figure_the_data_cannot_establish_reads_unknown(self):
+        """Such as churn before any uninstall was recorded, which 0.0% would pass off as none."""
+        from stats import tables
+        self.assertEqual("unknown", tables.format_kpi({"value": None, "format": "pct"}))
+        self.assertEqual("2.5%", tables.format_kpi({"value": 2.5, "format": "pct"}))
+
+
+@unittest.skipUnless(HAS_PLOTTING, "the report needs matplotlib and numpy")
 class SizeDistributionChartTests(unittest.TestCase):
     def test_servers_of_unknown_size_do_not_break_the_median_marker(self):
         """A size of 0 means it was never recorded, and log10(0) has no place on the axis."""

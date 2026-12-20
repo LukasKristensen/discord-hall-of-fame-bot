@@ -168,13 +168,17 @@ def render_growth_and_churn(out_dir, dataset):
     joined = [row["joined"] for row in rows]
     left = [-(row["left"] or 0) for row in rows]
     installed = [row["installed"] for row in rows]
-    recent_churn = metrics.recent_churn(rows)
+    recent_churn, churn_months = metrics.recent_churn(rows)
     untracked = sum(1 for row in rows if row["left"] is None)
+    if recent_churn is None:
+        churn_line = "Churn is unknown: no month has recorded uninstalls yet."
+    else:
+        churn_line = (f"Average monthly churn over the last {churn_months} month"
+                      f"{'s' if churn_months != 1 else ''} with recorded uninstalls: {recent_churn:.1f}%.")
 
     fig, (ax_top, ax_bottom) = theme.new_figure(
         "Installs, uninstalls and the installed base",
-        f"{installed[-1]:,} servers installed at the end of {months[-1]:%B %Y}. "
-        f"Average monthly churn over the last six months: {recent_churn:.1f}%.",
+        f"{installed[-1]:,} servers installed at the end of {months[-1]:%B %Y}. {churn_line}",
         figsize=(12, 7.6), panels=2, sharex=True, height_ratios=[1.15, 1],
     )
 
