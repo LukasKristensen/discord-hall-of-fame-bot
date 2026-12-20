@@ -143,6 +143,21 @@ class WrappedGenerationTests(WrappedTestCase):
         with mock.patch("builtins.print"):
             self.assertEqual(3, await hof_wrapped.main(FIRST, self.bot, self.connection))
 
+    async def test_the_log_says_why_posts_featured_that_year_were_left_out(self):
+        """A server whose posts are all left out has no Wrapped, and the log says which reason applied"""
+        self.feature(self.second_channel, 11, Author(105, bot=True), {"🔥": [ALICE.id]})
+        # Written the year before and featured this year
+        self.second_channel.add(12, DAVE, created_at=YEAR_BEFORE)
+        hall_of_fame_message_repo.insert_hall_of_fame_message(
+            self.connection, 12, self.second_channel.id, SECOND, 5012, 2, DAVE.id, IN_THE_YEAR.replace(tzinfo=None))
+
+        with mock.patch("builtins.print") as printed:
+            await hof_wrapped.main(SECOND, self.bot, self.connection)
+
+        lines = [call.args[0] for call in printed.call_args_list if call.args]
+        self.assertIn(f"[{SECOND}] 1 of 3 posts counted, left out: 1 by bots, 1 written in another year", lines)
+        self.assertIn(f"[{SECOND}] 1 members with posts this year", lines)
+
     async def test_a_server_with_posts_only_from_earlier_years_counts_none(self):
         """It was posted a server Wrapped in December, because it had posts at all."""
         self.feature(self.second_channel, 11, DAVE, {"🔥": [ALICE.id]}, created_at=YEAR_BEFORE)
@@ -293,11 +308,17 @@ class WrappedGenerationTests(WrappedTestCase):
 
         self.assertIsNotNone(self.wrapped(FIRST, CAROL.id))
 
-    async def test_a_member_who_only_reacted_and_deletes_while_rows_are_saved_keeps_no_row(self):
-        await self.delete_while_saving(CAROL)
+    async def only_reactor_keeps_no_row(self, after: bool):
+        await self.delete_around_saving(CAROL, after)
 
         self.assertIsNone(self.wrapped(FIRST, CAROL.id))
         self.assertNotIn(str(CAROL.id), self.wrapped(FIRST, ALICE.id)["users_fans"])
+
+    async def test_a_member_who_only_reacted_and_deletes_just_before_the_save_keeps_no_row(self):
+        await self.only_reactor_keeps_no_row(after=False)
+
+    async def test_a_member_who_only_reacted_and_deletes_just_after_the_save_keeps_no_row(self):
+        await self.only_reactor_keeps_no_row(after=True)
 
     async def test_old_deletions_are_forgotten_after_the_year_after(self):
         self.delete_data(ALICE)
@@ -332,36 +353,59 @@ class WrappedGenerationTests(WrappedTestCase):
         self.assertEqual({str(CAROL.id): 1}, alice["users_fans"])
         self.assertEqual({}, alice["fan_of_users"])
 
-    async def delete_while_saving(self, member):
+    async def delete_around_saving(self, member, after: bool):
         """
-        Run Wrapped with the member deleting their data right after the first row is saved. Whichever row
-        that is, the row saved after the deletion would bring them back: their own, or Alice's with them in
-        its fan lists
+        Run Wrapped with the member deleting their data once the posts are read: just before the server's rows
+        are saved, or just after. A server's rows are saved together under the fan lists lock, so a deletion
+        cannot land among them, and these are the last points it can land before and after them. Before, the
+        save itself leaves the member out; after, the check once every row is saved removes them
         """
-        save = hof_wrapped.save_user_wrapped_to_db
+        save = hof_wrapped.save_server_wrapped
         saved = []
 
-        def save_then_delete(guild_id, user, year, rankings=None):
-            save(guild_id, user, year, rankings)
-            saved.append(user.id)
-            if len(saved) == 1:
+        def save_around_deletion(connection, guild_id, users, year, rankings=None):
+            if not after:
+                self.delete_data(member)
+            save(connection, guild_id, users, year, rankings)
+            saved.extend(user.id for user in users)
+            if after:
                 self.delete_data(member)
 
-        with mock.patch.object(hof_wrapped, "save_user_wrapped_to_db", save_then_delete):
+        with mock.patch.object(hof_wrapped, "save_server_wrapped", save_around_deletion):
             await self.generate(FIRST)
         self.assertEqual(3, len(saved))
 
-    async def test_a_member_who_deletes_while_rows_are_saved_keeps_no_row(self):
-        await self.delete_while_saving(BOB)
+    async def keeps_no_row_and_leaves_every_fan_list(self, after: bool):
+        await self.delete_around_saving(BOB, after)
 
         self.assertIsNone(self.wrapped(FIRST, BOB.id))
-
-    async def test_a_member_who_deletes_while_rows_are_saved_leaves_every_fan_list(self):
-        await self.delete_while_saving(BOB)
-
         alice = self.wrapped(FIRST, ALICE.id)
         self.assertEqual({str(CAROL.id): 1}, alice["users_fans"])
         self.assertEqual({}, alice["fan_of_users"])
+
+    async def test_a_member_who_deletes_just_before_the_save_keeps_no_row_and_leaves_every_fan_list(self):
+        await self.keeps_no_row_and_leaves_every_fan_list(after=False)
+
+    async def test_a_member_who_deletes_just_after_the_save_keeps_no_row_and_leaves_every_fan_list(self):
+        await self.keeps_no_row_and_leaves_every_fan_list(after=True)
+
+    async def test_a_server_that_fails_before_its_save_commits_keeps_none_of_its_rows(self):
+        """A server is saved whole or not at all, so the next run makes it again rather than finishing it"""
+        insert = hof_wrapped_repo.insert_hof_wrapped_rows
+        written = []
+
+        def write_then_lose_the_database(connection, rows, commit=True):
+            insert(connection, rows, commit)
+            written.extend(row["user_id"] for row in rows)
+            raise psycopg2.OperationalError("server closed the connection unexpectedly")
+
+        with mock.patch.object(hof_wrapped.hof_wrapped_repo, "insert_hof_wrapped_rows", write_then_lose_the_database):
+            with self.assertRaises(psycopg2.OperationalError):
+                await self.generate(FIRST)
+
+        self.assertEqual(3, len(written))
+        self.assertEqual([], hof_wrapped_repo.get_all_hof_wrapped_for_guild(self.connection, FIRST,
+                                                                             version.WRAPPED_YEAR))
 
     async def test_a_member_who_deletes_is_not_ranked(self):
         """Bob is first with Alice gone, rather than ranked against a member who is not saved."""

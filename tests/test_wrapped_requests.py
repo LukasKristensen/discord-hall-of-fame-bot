@@ -198,6 +198,7 @@ class RunStartTests(unittest.IsolatedAsyncioTestCase):
                 mock.patch.object(hof_wrapped.hof_wrapped_guild_status_repo, "create_hof_wrapped_progress_table",
                                   lambda _c: None), \
                 mock.patch.object(hof_wrapped, "make_wrapped_for_servers", make_all), \
+                mock.patch.object(hof_wrapped, "database_waits", ()), \
                 mock.patch("builtins.print"):
             await hof_wrapped.run_wrapped(bot, [])
         return made
@@ -233,6 +234,158 @@ class RunStartTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual([], made)
         self.assertEqual([True], closed)
+
+
+class ConnectDatabaseTests(unittest.IsolatedAsyncioTestCase):
+    """A database that drops out for a while is waited for, rather than failing every server made meanwhile"""
+
+    async def connect(self, outcomes, waits):
+        tries, slept = [], []
+
+        def connect(**settings):
+            tries.append(settings)
+            outcome = outcomes[len(tries) - 1]
+            if isinstance(outcome, Exception):
+                raise outcome
+            return outcome
+
+        async def sleep(seconds):
+            slept.append(seconds)
+
+        with mock.patch.object(hof_wrapped.psycopg2, "connect", connect), \
+                mock.patch.object(hof_wrapped.environment, "database_settings", lambda: {"host": "db"}), \
+                mock.patch.object(hof_wrapped, "database_waits", waits), \
+                mock.patch.object(hof_wrapped.asyncio, "sleep", sleep), \
+                mock.patch("builtins.print"):
+            connection = await hof_wrapped.connect_database()
+        return connection, tries, slept
+
+    async def test_tries_again_after_each_wait_until_the_database_answers(self):
+        unreachable = hof_wrapped.psycopg2.OperationalError("could not connect")
+        connection, tries, slept = await self.connect([unreachable, unreachable, "connection"], (5, 10, 20))
+
+        self.assertEqual("connection", connection)
+        self.assertEqual([5, 10], slept)
+        self.assertEqual(3, len(tries))
+
+    async def test_raises_once_every_wait_is_used_up(self):
+        unreachable = hof_wrapped.psycopg2.OperationalError("could not connect")
+        with self.assertRaises(hof_wrapped.psycopg2.OperationalError):
+            await self.connect([unreachable] * 3, (5, 10))
+
+    async def test_a_database_that_does_not_answer_gives_up_within_seconds(self):
+        _connection, tries, _slept = await self.connect(["connection"], ())
+
+        self.assertEqual("db", tries[0]["host"])
+        self.assertEqual(hof_wrapped.connect_timeout_seconds, tries[0]["connect_timeout"])
+        self.assertLessEqual(hof_wrapped.connect_timeout_seconds, 30)
+        self.assertEqual(1, tries[0]["keepalives"])
+
+    async def test_connects_without_holding_up_the_bot(self):
+        """Connecting runs in a thread, so Discord's heartbeat is answered while a slow database is waited for"""
+        threads = []
+
+        async def to_thread(function, *args, **kwargs):
+            threads.append(function)
+            return function(*args, **kwargs)
+
+        with mock.patch.object(hof_wrapped.asyncio, "to_thread", to_thread):
+            await self.connect(["connection"], ())
+
+        self.assertEqual(1, len(threads))
+
+
+class TransactionTests(unittest.TestCase):
+    """A server's connection commits each statement on its own, apart from what must be written together"""
+
+    def connection(self):
+        return mock.Mock(autocommit=True)
+
+    def test_commits_once_at_the_end_and_commits_each_statement_again_after(self):
+        connection = self.connection()
+        with hof_wrapped.transaction(connection):
+            self.assertFalse(connection.autocommit)
+
+        connection.commit.assert_called_once()
+        connection.rollback.assert_not_called()
+        self.assertTrue(connection.autocommit)
+
+    def test_rolls_back_what_was_written_when_it_fails(self):
+        connection = self.connection()
+        with self.assertRaises(RuntimeError):
+            with hof_wrapped.transaction(connection):
+                raise RuntimeError("the database went away")
+
+        connection.rollback.assert_called_once()
+        connection.commit.assert_not_called()
+        self.assertTrue(connection.autocommit)
+
+    def test_leaves_a_connection_already_in_a_transaction_as_it_is(self):
+        connection = mock.Mock(autocommit=False)
+        with hof_wrapped.transaction(connection):
+            pass
+
+        connection.commit.assert_called_once()
+        self.assertFalse(connection.autocommit)
+
+
+class SaveServerWrappedTests(unittest.TestCase):
+    """A server's members are saved together, so it is saved whole or not at all"""
+
+    def users(self, *user_ids):
+        return [hof_wrapped.User(user_id) for user_id in user_ids]
+
+    def test_every_member_is_saved_in_one_statement(self):
+        """So the fan lists lock, which the bot's opt-out and data deletion wait for, is held for one statement"""
+        connection = mock.Mock(autocommit=True)
+        calls = []
+
+        def insert(_connection, rows, commit=True):
+            calls.append(([row["user_id"] for row in rows], commit))
+
+        with mock.patch.object(hof_wrapped.hof_wrapped_repo, "insert_hof_wrapped_rows", insert):
+            hof_wrapped.save_server_wrapped(connection, 1, self.users(10, 20, 30), 2026, {})
+
+        self.assertEqual([([10, 20, 30], False)], calls)
+        connection.commit.assert_called_once()
+
+    def test_a_failure_saves_none_of_the_server(self):
+        connection = mock.Mock(autocommit=True)
+
+        def insert(_connection, _rows, commit=True):
+            raise hof_wrapped.psycopg2.OperationalError("server closed the connection unexpectedly")
+
+        with mock.patch.object(hof_wrapped.hof_wrapped_repo, "insert_hof_wrapped_rows", insert):
+            with self.assertRaises(hof_wrapped.psycopg2.OperationalError):
+                hof_wrapped.save_server_wrapped(connection, 1, self.users(10, 20, 30), 2026, {})
+
+        connection.rollback.assert_called_once()
+        connection.commit.assert_not_called()
+
+
+class PostsReadLineTests(unittest.TestCase):
+    """The log says why a server's posts were left out, so a year without a Wrapped can be explained"""
+
+    def test_counts_every_post_when_none_was_left_out(self):
+        run = hof_wrapped.ServerWrapped(1)
+
+        self.assertEqual("19 of 19 posts counted", hof_wrapped.posts_read_line(run, 19))
+
+    def test_names_each_reason_with_the_most_first(self):
+        run = hof_wrapped.ServerWrapped(1)
+        run.skipped[hof_wrapped.SKIPPED_BOT] = 12
+        run.skipped[hof_wrapped.SKIPPED_GONE] = 5
+        run.skipped[hof_wrapped.SKIPPED_OTHER_YEAR] = 2
+
+        self.assertEqual("0 of 19 posts counted, left out: 12 by bots, 5 deleted or out of the bot's reach, "
+                         "2 written in another year", hof_wrapped.posts_read_line(run, 19))
+
+    def test_posts_discord_did_not_hand_over_are_named_too(self):
+        run = hof_wrapped.ServerWrapped(1)
+        run.posts_not_read = 3
+
+        self.assertEqual("7 of 10 posts counted, left out: 3 not read from Discord",
+                         hof_wrapped.posts_read_line(run, 10))
 
 
 if __name__ == "__main__":

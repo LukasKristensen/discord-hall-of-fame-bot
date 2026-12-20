@@ -98,8 +98,20 @@ def write_index(dataset, out_dir, outputs):
         "split by whether the server ever posted.",
         "- The most recent month is still in progress wherever it appears, so it is not "
         "comparable with the months before it.",
-        "",
     ]
+    # Tracking that starts now is a log with no recorded uninstall, which leaves these figures unknown
+    if dataset.departures_tracked_from is not None and dataset.departures_tracked_from >= dataset.now:
+        lines.append(
+            "- No uninstall is recorded yet, so churn, cohort retention and install survival are unknown, "
+            "and joins count only the servers still installed today."
+        )
+    elif dataset.first_tracked_month is not None:
+        lines.append(
+            f"- Uninstalls are recorded from **{dataset.first_tracked_month:%B %Y}** on. A server that "
+            "left earlier left no trace, so churn, cohort retention and install survival start there, "
+            "and joins before it count only the servers still installed today."
+        )
+    lines.append("")
 
     path = os.path.join(out_dir, INDEX_FILENAME)
     with open(path, "w", encoding="utf-8") as handle:

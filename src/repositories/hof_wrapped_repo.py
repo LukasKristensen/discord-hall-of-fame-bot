@@ -1,3 +1,6 @@
+import json
+
+
 def create_hof_wrapped_table(connection):
     cursor = connection.cursor()
     cursor.execute("""
@@ -98,32 +101,50 @@ def lock_fan_lists(cursor):
     cursor.execute("SELECT pg_advisory_xact_lock(%s)", (FAN_LISTS_LOCK,))
 
 
-def insert_hof_wrapped(connection, guild_id, user_id, year, reaction_count, hof_message_posts, most_used_channels, most_used_emojis, most_reacted_post_message_id, most_reacted_post_channel_id, most_reacted_post_reaction_count, fan_of_users, users_fans, user_ranks, messages_sent=None):
+# A Wrapped row's columns as they are saved, with their types
+WRAPPED_ROW_COLUMNS = (
+    ("guild_id", "BIGINT"), ("user_id", "BIGINT"), ("year", "INTEGER"), ("reaction_count", "INTEGER"),
+    ("hof_message_posts", "INTEGER"), ("most_used_channels", "TEXT"), ("most_used_emojis", "TEXT"),
+    ("most_reacted_post_message_id", "BIGINT"), ("most_reacted_post_channel_id", "BIGINT"),
+    ("most_reacted_post_reaction_count", "INTEGER"), ("fan_of_users", "TEXT"), ("users_fans", "TEXT"),
+    ("user_ranks", "TEXT"), ("messages_sent", "INTEGER"),
+)
+
+
+def insert_hof_wrapped_rows(connection, rows: list[dict], commit: bool = True):
     """
-    Save a member's Wrapped for a guild and year. Nothing is saved for a member who asked not to be
-    featured, and they are taken out of the fan lists, whoever calls this, since a Wrapped records whose
-    posts members reacted to. The opt-out list is read after the fan lists lock is held, so an opt-out
-    that commits while this waits is seen
+    Save members' Wrapped, every row in one statement. Nothing is saved for a member who asked not to be
+    featured or deleted their data that year, and they are taken out of the fan lists, whoever calls this,
+    since a Wrapped records whose posts members reacted to. The fan lists lock is taken right before the
+    statement, so a whole server's rows hold it for as long as one statement takes rather than one per member,
+    and the opt-out list is read after the lock is held, so an opt-out that commits while this waits is seen
+    :param rows: One dict per member, with every column in WRAPPED_ROW_COLUMNS
+    :param commit: False to leave the commit to the caller
     """
+    if not rows:
+        return
+    names = [name for name, _ in WRAPPED_ROW_COLUMNS]
+    record = ", ".join(f"{name} {kind}" for name, kind in WRAPPED_ROW_COLUMNS)
     cursor = connection.cursor()
     lock_fan_lists(cursor)
-    cursor.execute("""
+    cursor.execute(f"""
         INSERT INTO hof_wrapped (
             guild_id, user_id, year, reaction_count, hof_message_posts, most_used_channels, most_used_emojis, most_reacted_post_message_id, most_reacted_post_channel_id, most_reacted_post_reaction_count, fan_of_users, users_fans, user_ranks, messages_sent
         )
-        SELECT %(guild_id)s, %(user_id)s, %(year)s, %(reaction_count)s, %(hof_message_posts)s,
-               %(most_used_channels)s, %(most_used_emojis)s, %(most_reacted_post_message_id)s,
-               %(most_reacted_post_channel_id)s, %(most_reacted_post_reaction_count)s,
-               (%(fan_of_users)s::jsonb - ARRAY(SELECT user_id::text FROM opted_out_member)
-                                        - ARRAY(SELECT user_id::text FROM wrapped_deleted_member
-                                                WHERE deleted_at >= make_date(%(year)s, 1, 1)))::text,
-               (%(users_fans)s::jsonb - ARRAY(SELECT user_id::text FROM opted_out_member)
+        SELECT v.guild_id, v.user_id, v.year, v.reaction_count, v.hof_message_posts,
+               v.most_used_channels, v.most_used_emojis, v.most_reacted_post_message_id,
+               v.most_reacted_post_channel_id, v.most_reacted_post_reaction_count,
+               (v.fan_of_users::jsonb - ARRAY(SELECT user_id::text FROM opted_out_member)
                                       - ARRAY(SELECT user_id::text FROM wrapped_deleted_member
-                                              WHERE deleted_at >= make_date(%(year)s, 1, 1)))::text,
-               %(user_ranks)s, %(messages_sent)s
-        WHERE NOT EXISTS (SELECT 1 FROM opted_out_member WHERE user_id = %(user_id)s)
+                                              WHERE deleted_at >= make_date(v.year, 1, 1)))::text,
+               (v.users_fans::jsonb - ARRAY(SELECT user_id::text FROM opted_out_member)
+                                    - ARRAY(SELECT user_id::text FROM wrapped_deleted_member
+                                            WHERE deleted_at >= make_date(v.year, 1, 1)))::text,
+               v.user_ranks, v.messages_sent
+        FROM jsonb_to_recordset(%(rows)s::jsonb) AS v({record})
+        WHERE NOT EXISTS (SELECT 1 FROM opted_out_member WHERE user_id = v.user_id)
           AND NOT EXISTS (SELECT 1 FROM wrapped_deleted_member
-                          WHERE user_id = %(user_id)s AND deleted_at >= make_date(%(year)s, 1, 1))
+                          WHERE user_id = v.user_id AND deleted_at >= make_date(v.year, 1, 1))
         ON CONFLICT (guild_id, user_id, year) DO UPDATE SET
             reaction_count=EXCLUDED.reaction_count,
             hof_message_posts=EXCLUDED.hof_message_posts,
@@ -137,15 +158,22 @@ def insert_hof_wrapped(connection, guild_id, user_id, year, reaction_count, hof_
             user_ranks=EXCLUDED.user_ranks,
             messages_sent=EXCLUDED.messages_sent,
             created_at=CURRENT_TIMESTAMP
-    """,
-    {"guild_id": guild_id, "user_id": user_id, "year": year, "reaction_count": reaction_count,
-     "hof_message_posts": hof_message_posts, "most_used_channels": most_used_channels,
-     "most_used_emojis": most_used_emojis, "most_reacted_post_message_id": most_reacted_post_message_id,
-     "most_reacted_post_channel_id": most_reacted_post_channel_id,
-     "most_reacted_post_reaction_count": most_reacted_post_reaction_count, "fan_of_users": fan_of_users,
-     "users_fans": users_fans, "user_ranks": user_ranks, "messages_sent": messages_sent})
-    connection.commit()
+    """, {"rows": json.dumps([{name: row.get(name) for name in names} for row in rows])})
+    if commit:
+        connection.commit()
     cursor.close()
+
+
+def insert_hof_wrapped(connection, guild_id, user_id, year, reaction_count, hof_message_posts, most_used_channels, most_used_emojis, most_reacted_post_message_id, most_reacted_post_channel_id, most_reacted_post_reaction_count, fan_of_users, users_fans, user_ranks, messages_sent=None, commit: bool = True):
+    """Save one member's Wrapped for a guild and year, as insert_hof_wrapped_rows saves it"""
+    insert_hof_wrapped_rows(connection, [{
+        "guild_id": guild_id, "user_id": user_id, "year": year, "reaction_count": reaction_count,
+        "hof_message_posts": hof_message_posts, "most_used_channels": most_used_channels,
+        "most_used_emojis": most_used_emojis, "most_reacted_post_message_id": most_reacted_post_message_id,
+        "most_reacted_post_channel_id": most_reacted_post_channel_id,
+        "most_reacted_post_reaction_count": most_reacted_post_reaction_count, "fan_of_users": fan_of_users,
+        "users_fans": users_fans, "user_ranks": user_ranks, "messages_sent": messages_sent}], commit)
+
 
 def get_hof_wrapped(connection, guild_id, user_id, year):
     cursor = connection.cursor()

@@ -271,6 +271,116 @@ class LifecycleByMonthTests(unittest.TestCase):
         self.assertEqual(rows[0]["churn_rate"], 0.0)
 
 
+NOW_FOR_TRACKING = datetime(2026, 12, 20, 12, tzinfo=timezone.utc)
+
+
+class DeparturesTrackedFromTests(unittest.TestCase):
+    """Departures are only known from the first LEAVE in the log, since leaving deletes the config row."""
+
+    def test_tracking_starts_at_the_first_leave(self):
+        events = [
+            (1, "JOIN", datetime(2025, 6, 1, tzinfo=timezone.utc)),
+            (2, "LEAVE", datetime(2026, 4, 26, 13, tzinfo=timezone.utc)),
+            (3, "LEAVE", datetime(2026, 5, 2, tzinfo=timezone.utc)),
+        ]
+        self.assertEqual(datetime(2026, 4, 26, 13, tzinfo=timezone.utc),
+                         metrics.departures_tracked_from(events, NOW_FOR_TRACKING))
+
+    def test_no_leave_means_tracking_starts_now(self):
+        """Joins without a single leave say nothing about who left, so departures are unknown, not none."""
+        events = [(1, "JOIN", datetime(2025, 6, 1, tzinfo=timezone.utc))]
+        self.assertEqual(NOW_FOR_TRACKING, metrics.departures_tracked_from(events, NOW_FOR_TRACKING))
+
+    def test_no_log_at_all_means_tracking_starts_now(self):
+        """The lifecycle table is optional, and a missing one loads as no events."""
+        self.assertEqual(NOW_FOR_TRACKING, metrics.departures_tracked_from([], NOW_FOR_TRACKING))
+
+    def test_a_placeholder_timestamp_is_not_the_start(self):
+        events = [
+            (1, "LEAVE", datetime(1970, 1, 1, tzinfo=timezone.utc)),
+            (2, "LEAVE", datetime(2026, 5, 2, tzinfo=timezone.utc)),
+        ]
+        self.assertEqual(datetime(2026, 5, 2, tzinfo=timezone.utc),
+                         metrics.departures_tracked_from(events, NOW_FOR_TRACKING))
+
+    def test_a_log_starting_mid_month_completes_the_month_after(self):
+        self.assertEqual(date(2026, 5, 1),
+                         metrics.first_complete_month(datetime(2026, 4, 26, tzinfo=timezone.utc)))
+
+    def test_a_log_starting_on_the_first_completes_that_month(self):
+        self.assertEqual(date(2026, 5, 1),
+                         metrics.first_complete_month(datetime(2026, 5, 1, tzinfo=timezone.utc)))
+
+    def test_a_complete_history_has_no_first_month(self):
+        self.assertIsNone(metrics.first_complete_month(None))
+        self.assertIsNone(metrics.StatsDataset(generated_at=datetime(2026, 5, 1, tzinfo=timezone.utc))
+                          .first_tracked_month)
+
+
+class UntrackedDeparturesTests(unittest.TestCase):
+    """Figures that count departures leave out what happened before departures were recorded."""
+
+    def setUp(self):
+        self.now = datetime(2025, 6, 15, tzinfo=timezone.utc)
+        self.first_tracked = date(2025, 3, 1)
+        self.lifespans = [
+            # A survivor from before tracking: its departed neighbours are missing from the data
+            metrics.GuildLifespan(1, datetime(2025, 1, 10, tzinfo=timezone.utc)),
+            # A departure dated before tracking began, as the fallback for a JOIN with no config
+            metrics.GuildLifespan(2, datetime(2025, 1, 20, tzinfo=timezone.utc),
+                                  datetime(2025, 1, 20, tzinfo=timezone.utc)),
+            metrics.GuildLifespan(3, datetime(2025, 3, 5, tzinfo=timezone.utc)),
+            metrics.GuildLifespan(4, datetime(2025, 3, 9, tzinfo=timezone.utc),
+                                  datetime(2025, 3, 20, tzinfo=timezone.utc)),
+        ]
+
+    def test_months_before_tracking_have_no_departures_or_churn(self):
+        rows = {row["month"]: row for row in
+                metrics.lifecycle_by_month(self.lifespans, self.now, self.first_tracked)}
+        january = rows[date(2025, 1, 1)]
+        self.assertIsNone(january["left"])
+        self.assertIsNone(january["net"])
+        self.assertIsNone(january["churn_rate"])
+        self.assertEqual(2, january["joined"])
+        self.assertEqual(1, rows[date(2025, 3, 1)]["left"])
+
+    def test_the_installed_base_still_runs_through_untracked_months(self):
+        rows = metrics.lifecycle_by_month(self.lifespans, self.now, self.first_tracked)
+        self.assertEqual([1, 1, 2, 2, 2, 2], [row["installed"] for row in rows])
+
+    def test_recent_churn_skips_untracked_months(self):
+        rows = metrics.lifecycle_by_month(self.lifespans, self.now, self.first_tracked)
+        # March: 1 of 1 opening server left; April to June: none of 2
+        self.assertEqual((100 / 4, 4), metrics.recent_churn(rows))
+
+    def test_recent_churn_says_how_many_months_it_covers(self):
+        rows = [{"churn_rate": rate} for rate in (None, None, 10.0, 20.0)]
+        self.assertEqual((15.0, 2), metrics.recent_churn(rows))
+        self.assertEqual("2 month average", metrics.churn_average_label(2))
+
+    def test_churn_with_no_recorded_month_is_unknown_not_zero(self):
+        rows = [{"churn_rate": None}, {"churn_rate": None}]
+        self.assertEqual((None, 0), metrics.recent_churn(rows))
+        self.assertEqual("no month with recorded uninstalls yet", metrics.churn_average_label(0))
+
+    def test_cohorts_before_tracking_are_left_out(self):
+        result = metrics.cohort_retention(self.lifespans, self.now, max_months=2,
+                                          first_tracked_month=self.first_tracked)
+        self.assertEqual([date(2025, 3, 1)], result["cohorts"])
+        self.assertEqual([50.0, 50.0, 50.0], result["matrix"][0])
+
+    def test_survival_counts_only_installs_from_tracking_on(self):
+        points = metrics.survival_curve(self.lifespans, self.now, max_months=1,
+                                        first_tracked_month=self.first_tracked)
+        self.assertEqual(2, points[0]["eligible"])
+        self.assertEqual(50.0, points[1]["survival"])
+
+    def test_without_a_start_every_month_and_cohort_counts(self):
+        rows = metrics.lifecycle_by_month(self.lifespans, self.now)
+        self.assertEqual(1, rows[0]["left"])
+        self.assertEqual(2, len(metrics.cohort_retention(self.lifespans, self.now)["cohorts"]))
+
+
 class ActivationFunnelTests(unittest.TestCase):
     def setUp(self):
         self.servers = [
@@ -517,6 +627,27 @@ class ReactionHeadroomTests(unittest.TestCase):
 
 
 class HeadlineKpiTests(unittest.TestCase):
+    def churn_kpi(self, tracked_from):
+        now = datetime(2025, 4, 15, tzinfo=timezone.utc)
+        dataset = metrics.StatsDataset(
+            generated_at=now,
+            servers=[make_server(guild_id=1, total_posts=5, posts_last_30d=2)],
+            lifespans=[metrics.GuildLifespan(1, datetime(2025, 1, 10, tzinfo=timezone.utc))],
+            departures_tracked_from=tracked_from,
+        )
+        return next(kpi for kpi in metrics.headline_kpis(dataset) if kpi["label"] == "Monthly churn")
+
+    def test_churn_with_no_recorded_uninstall_is_unknown(self):
+        kpi = self.churn_kpi(datetime(2025, 4, 15, tzinfo=timezone.utc))
+        self.assertIsNone(kpi["value"])
+        self.assertEqual("no month with recorded uninstalls yet, uninstalls last month not recorded", kpi["note"])
+
+    def test_churn_is_labelled_by_the_months_it_covers(self):
+        kpi = self.churn_kpi(datetime(2025, 3, 1, tzinfo=timezone.utc))
+        self.assertEqual(0.0, kpi["value"])
+        self.assertEqual("2 month average, 0 left last month", kpi["note"])
+
+
     def test_an_empty_fleet_reports_nothing_rather_than_crashing(self):
         dataset = metrics.StatsDataset(generated_at=datetime(2025, 4, 1, tzinfo=timezone.utc))
         self.assertEqual(metrics.headline_kpis(dataset), [])

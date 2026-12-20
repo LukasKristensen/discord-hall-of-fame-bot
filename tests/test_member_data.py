@@ -107,7 +107,7 @@ class OptOutWriteGuardTests(unittest.TestCase):
         # Only ever replaces a member's ID with 0
         ("hall_of_fame_message_repo", "remove_author"),
         # Saves nothing for an opted-out member and strips them from the fan lists, in the same statement
-        ("hof_wrapped_repo", "insert_hof_wrapped"),
+        ("hof_wrapped_repo", "insert_hof_wrapped_rows"),
         # Only ever removes a member's ID from fan lists
         ("hof_wrapped_repo", "remove_from_fan_lists"),
         # Only ever removes one member's own row and their ID from one guild's fan lists, for Wrapped's
@@ -1572,7 +1572,8 @@ class WrappedWithoutTheAuthorTests(unittest.IsolatedAsyncioTestCase):
         member.credited_posts = list(credited_posts)
         return member
 
-    def forget(self, users, authors, current_authors=None, server_exists=True, reactors=(), deleted_data=()):
+    def forget(self, users, authors, current_authors=None, server_exists=True, reactors=(), deleted_data=(),
+               connection=None):
         """
         Run Wrapped's cleanup and return what it deleted, by member and by whole server. Every member in users had
         a post when Wrapped started, except the reactors
@@ -1591,16 +1592,26 @@ class WrappedWithoutTheAuthorTests(unittest.IsolatedAsyncioTestCase):
                 unittest.mock.patch.object(hof_wrapped.server_config_repo, "check_if_guild_exists",
                                            lambda *_args: server_exists), \
                 unittest.mock.patch.object(hof_wrapped.hof_wrapped_repo, "delete_hof_wrapped_for_user_in_guild",
-                                           lambda _connection, user_id, guild_id, year: deleted.append((user_id, guild_id))), \
+                                           lambda _connection, user_id, guild_id, year, **_kwargs: deleted.append((user_id, guild_id))), \
                 unittest.mock.patch.object(hof_wrapped.hof_wrapped_repo, "delete_hof_wrapped_for_guild",
-                                           lambda _connection, guild_id: guilds_deleted.append(guild_id)), \
+                                           lambda _connection, guild_id, **_kwargs: guilds_deleted.append(guild_id)), \
                 unittest.mock.patch.object(hof_wrapped.hof_wrapped_repo, "delete_hof_wrapped_for_user",
                                            lambda *_args: self.fail("the cleanup reached other servers")):
-            hof_wrapped.forget_members_who_deleted_meanwhile(run, FakeConnection())
+            hof_wrapped.forget_members_who_deleted_meanwhile(run, connection or FakeConnection())
         return deleted, guilds_deleted
 
+    def test_each_members_cleanup_is_committed_on_its_own(self):
+        """So the fan lists lock, which the bot's opt-out and data deletion wait for, is held for one member at a time"""
+        connection = FakeConnection()
+        deleted, _ = self.forget({77: self.wrapped_member(77), 88: self.wrapped_member(88),
+                                  99: self.wrapped_member(99)}, authors=[99], deleted_data=[77, 88],
+                                 connection=connection)
+
+        self.assertEqual({77, 88}, {user_id for user_id, _ in deleted})
+        self.assertEqual(2, connection.commits)
+
     def test_a_member_who_deleted_while_rows_were_saved_is_deleted_again(self):
-        """Saving takes a while, so a deletion in the middle would otherwise be undone by the rows after it."""
+        """Reading a server's posts takes a while, so a deletion meanwhile would otherwise be undone by its rows."""
         deleted, _ = self.forget({77: self.wrapped_member(77), 88: self.wrapped_member(88)}, authors=[88])
 
         self.assertEqual([(77, 200)], deleted)

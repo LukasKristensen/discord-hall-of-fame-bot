@@ -159,24 +159,37 @@ def render_concentration(out_dir, dataset):
 
 def render_growth_and_churn(out_dir, dataset):
     """Monthly installs against uninstalls, and the installed base they produce."""
-    rows = metrics.lifecycle_by_month(dataset.lifespans, dataset.now)
+    first_tracked = dataset.first_tracked_month
+    rows = metrics.lifecycle_by_month(dataset.lifespans, dataset.now, first_tracked)
     if not rows:
         return None
 
     months = [row["month"] for row in rows]
     joined = [row["joined"] for row in rows]
-    left = [-row["left"] for row in rows]
+    left = [-(row["left"] or 0) for row in rows]
     installed = [row["installed"] for row in rows]
-    recent_churn = metrics.mean([row["churn_rate"] for row in rows[-6:]])
+    recent_churn, churn_months = metrics.recent_churn(rows)
+    untracked = sum(1 for row in rows if row["left"] is None)
+    if recent_churn is None:
+        churn_line = "Churn is unknown: no month has recorded uninstalls yet."
+    else:
+        churn_line = (f"Average monthly churn over the last {churn_months} month"
+                      f"{'s' if churn_months != 1 else ''} with recorded uninstalls: {recent_churn:.1f}%.")
 
     fig, (ax_top, ax_bottom) = theme.new_figure(
         "Installs, uninstalls and the installed base",
-        f"{installed[-1]:,} servers installed at the end of {months[-1]:%B %Y}. "
-        f"Average monthly churn over the last six months: {recent_churn:.1f}%.",
+        f"{installed[-1]:,} servers installed at the end of {months[-1]:%B %Y}. {churn_line}",
         figsize=(12, 7.6), panels=2, sharex=True, height_ratios=[1.15, 1],
     )
 
     x = np.arange(len(months))
+    if untracked:
+        # Shade the months whose departures were never recorded, on both panels
+        for ax in (ax_top, ax_bottom):
+            ax.axvspan(-0.5, untracked - 0.5, color=theme.INK_MUTED, alpha=0.08, linewidth=0)
+        ax_top.annotate("uninstalls not recorded", xy=(untracked - 0.5, 1), xycoords=("data", "axes fraction"),
+                        xytext=(-6, -14), textcoords="offset points", ha="right", fontsize=8.5,
+                        color=theme.INK_MUTED)
     ax_top.bar(x, joined, width=0.72, color=theme.POSITIVE, label="Servers joined")
     ax_top.bar(x, left, width=0.72, color=theme.NEGATIVE, label="Servers left")
     ax_top.axhline(0, color=theme.AXIS, linewidth=1.0)
@@ -196,14 +209,20 @@ def render_growth_and_churn(out_dir, dataset):
     )
 
     theme.month_ticks(ax_bottom, months)
-    theme.finish(fig, out_dir, "12_growth_and_churn.png",
-                 note="Uninstalls are drawn below the axis so gross growth and gross loss stay separable. "
-                      "The final month is still in progress, so its bars are partial.")
+    note = ("Uninstalls are drawn below the axis so gross growth and gross loss stay separable. "
+            "The final month is still in progress, so its bars are partial.")
+    if untracked:
+        note += (f" Uninstalls are recorded from {first_tracked:%B %Y} on; in the shaded months before it "
+                 "only servers still installed today are counted, so joins and the installed base are low.")
+    theme.finish(fig, out_dir, "12_growth_and_churn.png", note=note)
     theme.write_csv(
         out_dir, "12_growth_and_churn.csv",
         ["month", "joined", "left", "net", "installed_end_of_month", "churn_rate_pct"],
-        [[f"{row['month']:%Y-%m}", row["joined"], row["left"], row["net"], row["installed"],
-          f"{row['churn_rate']:.2f}"] for row in rows],
+        [[f"{row['month']:%Y-%m}", row["joined"],
+          "" if row["left"] is None else row["left"],
+          "" if row["net"] is None else row["net"],
+          row["installed"],
+          "" if row["churn_rate"] is None else f"{row['churn_rate']:.2f}"] for row in rows],
     )
     return Output("12_growth_and_churn.png", "Growth and churn",
                   "Is the fleet still growing, and how much of it leaks away?",
@@ -212,7 +231,9 @@ def render_growth_and_churn(out_dir, dataset):
 
 def render_cohort_retention(out_dir, dataset, cohort_limit=18):
     """Retention heatmap: each row a join cohort, each column a month of age."""
-    cohort_data = metrics.cohort_retention(dataset.lifespans, dataset.now, max_months=12)
+    first_tracked = dataset.first_tracked_month
+    cohort_data = metrics.cohort_retention(dataset.lifespans, dataset.now, max_months=12,
+                                           first_tracked_month=first_tracked)
     cohorts = cohort_data["cohorts"][-cohort_limit:]
     if not cohorts:
         return None
@@ -253,9 +274,12 @@ def render_cohort_retention(out_dir, dataset, cohort_limit=18):
     bar.outline.set_visible(False)
     bar.ax.tick_params(labelsize=8, color=theme.AXIS, labelcolor=theme.INK_MUTED, length=0)
 
-    theme.finish(fig, out_dir, "13_cohort_retention.png",
-                 note="M0 is measured at the end of the install month, so it counts servers that removed the bot "
-                      "within weeks of adding it.")
+    note = ("M0 is measured at the end of the install month, so it counts servers that removed the bot "
+            "within weeks of adding it.")
+    if first_tracked is not None:
+        note += (f" Cohorts start in {first_tracked:%B %Y}, the first month whose uninstalls were all recorded; "
+                 "an earlier cohort would hold only its survivors.")
+    theme.finish(fig, out_dir, "13_cohort_retention.png", note=note)
     theme.write_csv(
         out_dir, "13_cohort_retention.csv",
         ["cohort", "cohort_size"] + [f"m{index}" for index in range(grid.shape[1])],
@@ -579,7 +603,9 @@ def render_survival(out_dir, dataset):
     every departure would land in the never-posted arm by construction and the
     chart would draw survivorship bias as a finding.
     """
-    points = metrics.survival_curve(dataset.lifespans, dataset.now, max_months=24)
+    first_tracked = dataset.first_tracked_month
+    points = metrics.survival_curve(dataset.lifespans, dataset.now, max_months=24,
+                                    first_tracked_month=first_tracked)
     usable = [point for point in points if point["survival"] is not None and point["eligible"] >= 5]
     if len(usable) < 4:
         return None
@@ -618,9 +644,12 @@ def render_survival(out_dir, dataset):
         ha="right", fontsize=9, color=theme.INK_SECONDARY,
     )
 
-    theme.finish(fig, out_dir, "20_install_survival.png",
-                 note="Each point counts only servers old enough to have reached that age, so recent installs "
-                      "do not drag the tail down. Ages with fewer than five eligible servers are omitted.")
+    note = ("Each point counts only servers old enough to have reached that age, so recent installs "
+            "do not drag the tail down. Ages with fewer than five eligible servers are omitted.")
+    if first_tracked is not None:
+        note += (f" Only installs from {first_tracked:%B %Y} on are counted, as earlier uninstalls were "
+                 "not recorded.")
+    theme.finish(fig, out_dir, "20_install_survival.png", note=note)
     theme.write_csv(
         out_dir, "20_install_survival.csv",
         ["months_since_install", "servers_old_enough", "still_installed", "survival_pct"],
