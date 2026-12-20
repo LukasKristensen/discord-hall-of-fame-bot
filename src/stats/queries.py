@@ -20,6 +20,7 @@ from stats.metrics import (
     StatsDataset,
     as_utc,
     build_lifespans,
+    departures_tracked_from,
 )
 
 # Rows migrated from MongoDB carry a 1970 placeholder that would otherwise
@@ -187,6 +188,7 @@ def load_dataset(connection, reference_dt=None) -> StatsDataset:
         # Folding events into lifespans is pure logic, so it lives in metrics
         # where it is unit tested rather than in SQL.
         lifespans=build_lifespans(events, servers),
+        departures_tracked_from=departures_tracked_from(events),
         monthly_guild_posts=[
             MonthlyGuildPosts(month=row[0], guild_id=row[1], posts=row[2])
             for row in _fetch(connection, MONTHLY_GUILD_POSTS_SQL)

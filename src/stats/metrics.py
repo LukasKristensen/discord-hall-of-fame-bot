@@ -227,10 +227,18 @@ class StatsDataset:
     posting_rhythm: list = field(default_factory=list)
     reaction_headroom: list = field(default_factory=list)
     source: str = "postgres"
+    # The moment from which every departure is in the lifecycle log, or None when the history is
+    # complete. Leaving deletes a guild's config row, so a guild that left before this moment left
+    # no trace at all, and any figure that counts departures can only start here
+    departures_tracked_from: datetime | None = None
 
     @property
     def now(self) -> datetime:
         return as_utc(self.generated_at)
+
+    @property
+    def first_tracked_month(self) -> date | None:
+        return first_complete_month(self.departures_tracked_from)
 
 
 def bucket_label(value, buckets) -> str:
@@ -434,12 +442,47 @@ def build_lifespans(events, servers=None) -> list:
     return lifespans
 
 
-def lifecycle_by_month(lifespans, now: datetime) -> list:
+def departures_tracked_from(events) -> datetime | None:
+    """When the lifecycle log began recording departures: its first LEAVE.
+
+    Joins have a fallback in ``server_configs.joined_date``, but departures do
+    not: leaving deletes the config row, so before the first recorded LEAVE a
+    departed guild is simply missing. A stray JOIN from before then does not
+    move this earlier, as it says nothing about who left in the meantime.
+    """
+    leaves = [
+        as_utc(occurred_at)
+        for _guild_id, event_type, occurred_at in events
+        if str(event_type).upper() == "LEAVE" and is_real_timestamp(occurred_at)
+    ]
+    return min(leaves) if leaves else None
+
+
+def first_complete_month(tracked_from) -> date | None:
+    """The first month whose departures were all recorded.
+
+    A log that began part way through a month missed that month's earlier
+    departures, so the month after it is the first one that is complete.
+    """
+    if tracked_from is None:
+        return None
+    tracked_from = as_utc(tracked_from)
+    month = month_floor(tracked_from)
+    starts_on_the_first = tracked_from == datetime(month.year, month.month, 1, tzinfo=timezone.utc)
+    return month if starts_on_the_first else add_months(month, 1)
+
+
+def lifecycle_by_month(lifespans, now: datetime, first_tracked_month: date | None = None) -> list:
     """Joins, leaves, net change and end-of-month installed count per month.
 
     A stay with no known join date was installed before the timeline starts, so
     it counts towards the opening installed base and its departure towards
     churn, but never as a join.
+
+    Months before ``first_tracked_month`` have ``left``, ``net`` and
+    ``churn_rate`` of None: their departures were not recorded, so a count
+    there would read as servers that never left. Their joins and installed base
+    count only the servers still installed today.
     """
     known_joins = [month_floor(lifespan.joined_at) for lifespan in lifespans if lifespan.joined_at is not None]
     departures = [month_floor(lifespan.left_at) for lifespan in lifespans if lifespan.left_at is not None]
@@ -467,18 +510,25 @@ def lifecycle_by_month(lifespans, now: datetime) -> list:
         left = left_counts[month]
         opening = installed
         installed += joined - left
+        tracked = first_tracked_month is None or month >= first_tracked_month
         rows.append(
             {
                 "month": month,
                 "joined": joined,
-                "left": left,
-                "net": joined - left,
+                "left": left if tracked else None,
+                "net": joined - left if tracked else None,
                 "installed": installed,
                 # Churn is measured against the servers that were there to leave.
-                "churn_rate": share(left, opening),
+                "churn_rate": share(left, opening) if tracked else None,
             }
         )
     return rows
+
+
+def recent_churn(rows, months: int = 6) -> float:
+    """Mean monthly churn over the last ``months`` months whose departures were recorded."""
+    rates = [row["churn_rate"] for row in rows if row["churn_rate"] is not None]
+    return mean(rates[-months:]) if rates else 0.0
 
 
 def monthly_post_summary(monthly_guild_posts) -> list:
@@ -706,7 +756,24 @@ def top_servers(servers, now: datetime, limit: int = 25) -> list:
     return rows
 
 
-def cohort_retention(lifespans, now: datetime, max_months: int = 12) -> dict:
+def tracked_lifespans(lifespans, first_tracked_month: date | None = None) -> list:
+    """The stays whose departure, if any, is sure to be in the log.
+
+    That is every stay with a known join date in or after ``first_tracked_month``.
+    An earlier cohort holds only the servers that are still installed or left
+    after tracking began; the ones that left before it are missing, so its
+    retention would read as close to 100% by construction.
+    """
+    return [
+        lifespan
+        for lifespan in lifespans
+        if lifespan.joined_at is not None
+        and (first_tracked_month is None or month_floor(lifespan.joined_at) >= first_tracked_month)
+    ]
+
+
+def cohort_retention(lifespans, now: datetime, max_months: int = 12,
+                     first_tracked_month: date | None = None) -> dict:
     """Share of each join cohort still installed at the end of its Nth month.
 
     Cells are measured at the end of the month rather than the start, so M0 is
@@ -715,9 +782,10 @@ def cohort_retention(lifespans, now: datetime, max_months: int = 12) -> dict:
 
     Only completed months are filled; a cohort three months old has no twelve
     month number, and inventing one as 100% would flatter every recent cohort.
-    Stays with no known join date belong to no cohort and are left out.
+    Stays with no known join date belong to no cohort and are left out, and so
+    are cohorts from before ``first_tracked_month`` (see ``tracked_lifespans``).
     """
-    lifespans = [lifespan for lifespan in lifespans if lifespan.joined_at is not None]
+    lifespans = tracked_lifespans(lifespans, first_tracked_month)
     if not lifespans:
         return {"cohorts": [], "sizes": [], "matrix": [], "max_months": max_months}
 
@@ -748,15 +816,17 @@ def cohort_retention(lifespans, now: datetime, max_months: int = 12) -> dict:
     return {"cohorts": cohorts, "sizes": sizes, "matrix": matrix, "max_months": max_months}
 
 
-def survival_curve(lifespans, now: datetime, max_months: int = 24) -> list:
+def survival_curve(lifespans, now: datetime, max_months: int = 24,
+                   first_tracked_month: date | None = None) -> list:
     """Share of servers still installed N months after joining.
 
     Each point only counts servers old enough to have reached that age, so the
     tail is not dragged down by servers that joined last week. Stays with no
-    known join date have no age to measure and are left out.
+    known join date have no age to measure and are left out, and so are stays
+    that began before ``first_tracked_month`` (see ``tracked_lifespans``).
     """
     now = as_utc(now)
-    lifespans = [lifespan for lifespan in lifespans if lifespan.joined_at is not None]
+    lifespans = tracked_lifespans(lifespans, first_tracked_month)
     points = []
     for offset in range(max_months + 1):
         eligible = 0
@@ -862,9 +932,9 @@ def headline_kpis(dataset) -> list:
     activated = [s for s in servers if s.is_activated]
     live = [s for s in servers if s.is_live]
 
-    lifecycle = lifecycle_by_month(dataset.lifespans, now)
+    lifecycle = lifecycle_by_month(dataset.lifespans, now, dataset.first_tracked_month)
     last_month = lifecycle[-1] if lifecycle else None
-    churn = mean([row["churn_rate"] for row in lifecycle[-6:]]) if lifecycle else 0.0
+    churn = recent_churn(lifecycle)
 
     monthly = monthly_post_summary(dataset.monthly_guild_posts)
     latest = monthly[-1] if monthly else None
@@ -886,7 +956,7 @@ def headline_kpis(dataset) -> list:
         {"label": "Median posts per active server", "value": latest["median_per_server"] if latest else 0.0,
          "format": "float", "note": "in the most recent month"},
         {"label": "Monthly churn", "value": churn, "format": "pct",
-         "note": f"6 month average, {last_month['left'] if last_month else 0} left last month"},
+         "note": f"6 month average, {(last_month['left'] if last_month else None) or 0} left last month"},
         {"label": "Median tenure", "value": percentile(tenures, 50) / DAYS_PER_MONTH, "format": "float",
          "note": "months since install"},
     ]
